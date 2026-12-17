@@ -6,11 +6,13 @@
 (function () {
   "use strict";
 
-  var CITIES = window.PRESET_CITIES || [];
+  // 中国地级行政区目录（js/china-cities.js）+ 全球主要城市（js/cities.js）
+  var CITIES = (window.CHINA_CITIES || []).concat(window.WORLD_CITIES || []);
   var state = {
     selected: null,          // 当前选中的城市对象
     temps: {},               // 预置城市当前温度缓存，键为 "lat,lon"
     tab: "china",
+    admin: "全部",           // 省份 / 国家筛选，全部表示不过滤
     rotLon: 115,             // 地球仪中心经度（初始朝向东亚）
     rotLat: 28,              // 地球仪中心纬度
     zoom: 1,                 // 缩放倍数
@@ -25,6 +27,8 @@
   var cityListEl = document.getElementById("cityList");
   var searchInput = document.getElementById("searchInput");
   var searchResults = document.getElementById("searchResults");
+  var adminFilter = document.getElementById("adminFilter");
+  var cityCountEl = document.getElementById("cityCount");
 
   // ---------- 工具函数 ----------
   function $(sel) { return document.querySelector(sel); }
@@ -103,21 +107,44 @@
       return r.json();
     });
   }
-  // 批量拉取所有预置城市当前温度（一次请求，多地点）
+  // 当前标签页 + 省份/国家筛选下的可见城市
+  function visibleCities() {
+    return CITIES.filter(function (c) {
+      return c.region === state.tab &&
+        (state.admin === "全部" || c.admin === state.admin);
+    });
+  }
+  // 批量拉取可见城市当前温度：每批最多 100 个地点一个请求，逐批渲染；
+  // 未拉取温度的标记在地球仪上显示为中性色，点选时再拉详情。
+  var tempLoadSeq = 0;
   function loadMarkerTemps() {
-    var lats = CITIES.map(function (c) { return c.lat; }).join(",");
-    var lons = CITIES.map(function (c) { return c.lon; }).join(",");
-    var url = "https://api.open-meteo.com/v1/forecast?latitude=" + lats +
-      "&longitude=" + lons + "&current=temperature_2m&timezone=auto";
-    return fetchJSON(url).then(function (data) {
-      var arr = Array.isArray(data) ? data : [data];
-      arr.forEach(function (item, i) {
-        if (item && item.current && CITIES[i]) {
-          state.temps[CITIES[i].lat + "," + CITIES[i].lon] = item.current.temperature_2m;
-        }
+    var list = visibleCities().filter(function (c) {
+      return state.temps[c.lat + "," + c.lon] === undefined;
+    });
+    if (!list.length) { renderCityList(); return Promise.resolve(); }
+    var seq = ++tempLoadSeq;
+    var chunks = [];
+    for (var i = 0; i < list.length; i += 100) chunks.push(list.slice(i, i + 100));
+    var chain = Promise.resolve();
+    chunks.forEach(function (chunk) {
+      chain = chain.then(function () {
+        if (seq !== tempLoadSeq) return; // 筛选已切换，放弃旧批次
+        var lats = chunk.map(function (c) { return c.lat; }).join(",");
+        var lons = chunk.map(function (c) { return c.lon; }).join(",");
+        var url = "https://api.open-meteo.com/v1/forecast?latitude=" + lats +
+          "&longitude=" + lons + "&current=temperature_2m&timezone=auto";
+        return fetchJSON(url).then(function (data) {
+          var arr = Array.isArray(data) ? data : [data];
+          arr.forEach(function (item, j) {
+            if (item && item.current && chunk[j]) {
+              state.temps[chunk[j].lat + "," + chunk[j].lon] = item.current.temperature_2m;
+            }
+          });
+          renderCityList();
+        }).catch(function () { /* 单批失败不阻塞，标记显示中性色 */ });
       });
-      renderCityList();
-    }).catch(function () { /* 标记温度失败不阻塞主流程，标记显示为灰色 */ });
+    });
+    return chain;
   }
   // 拉取单个城市详情：预报 + 空气质量（空气质量失败时降级为无数据）
   function loadCityDetail(city) {
@@ -342,12 +369,13 @@
       var isSel = state.selected && city.name === state.selected.name &&
         Math.abs(city.lat - state.selected.lat) < 0.01;
       var t = state.temps[city.lat + "," + city.lon];
-      var r = (isSel ? 7 : 4.5) * Math.max(0.8, state.zoom * 0.9);
+      var r = (isSel ? 7 : 3.4) * Math.max(0.8, state.zoom * 0.9);
       ctx.beginPath(); ctx.arc(pt[0], pt[1], r, 0, Math.PI * 2);
       ctx.fillStyle = tempColor(t); ctx.fill();
       ctx.strokeStyle = isSel ? "#ffffff" : "rgba(10,20,40,.65)";
       ctx.lineWidth = isSel ? 2.5 : 1; ctx.stroke();
-      if (isSel || state.zoom > 1.5) {
+      if (isSel || (state.zoom > 1.6 && t != null &&
+          (state.tab === "world" || state.admin !== "全部"))) {
         ctx.fillStyle = "#e8f0fb"; ctx.font = "12px sans-serif"; ctx.textAlign = "center";
         ctx.fillText(city.name + (t != null ? " " + Math.round(t) + "°" : ""), pt[0], pt[1] - r - 5);
         ctx.textAlign = "left";
@@ -440,21 +468,35 @@
     state.zoom = Math.max(0.7, Math.min(2.4, state.zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
   }, { passive: false });
 
-  // ---------- 城市列表 ----------
+  // ---------- 城市列表（标签页 + 省份/国家筛选） ----------
+  function renderAdminFilter() {
+    var admins = [];
+    CITIES.forEach(function (c) {
+      if (c.region === state.tab && admins.indexOf(c.admin) < 0) admins.push(c.admin);
+    });
+    var allLabel = state.tab === "china" ? "全部省份" : "全部国家/地区";
+    adminFilter.innerHTML = '<option value="全部">' + allLabel + "</option>" +
+      admins.map(function (a) {
+        return '<option value="' + esc(a) + '"' +
+          (a === state.admin ? " selected" : "") + ">" + esc(a) + "</option>";
+      }).join("");
+  }
   function renderCityList() {
-    var list = CITIES.filter(function (c) { return c.region === state.tab; });
-    cityListEl.innerHTML = list.map(function (c) {
+    var list = visibleCities();
+    cityCountEl.textContent = "共 " + list.length + " 个城市";
+    cityListEl.innerHTML = list.map(function (c, i) {
       var t = state.temps[c.lat + "," + c.lon];
       var sel = state.selected && c.name === state.selected.name &&
-        Math.abs(c.lat - state.selected.lat) < 0.01;
+        Math.abs(c.lat - state.selected.lat) < 0.01 &&
+        Math.abs(c.lon - state.selected.lon) < 0.01;
       return '<button type="button" class="city-chip' + (sel ? " selected" : "") +
-        '" data-name="' + esc(c.name) + '"><span>' + esc(c.name) + '</span>' +
+        '" data-i="' + i + '" title="' + esc(c.admin) + '"><span>' + esc(c.name) + '</span>' +
         '<span class="t" style="color:' + tempColor(t) + '">' +
         (t != null ? Math.round(t) + "°" : "—") + "</span></button>";
     }).join("");
     Array.prototype.forEach.call(cityListEl.children, function (btn) {
       btn.addEventListener("click", function () {
-        var city = CITIES.filter(function (c) { return c.name === btn.dataset.name; })[0];
+        var city = list[Number(btn.dataset.i)];
         if (city) selectCity(city, true);
       });
     });
@@ -462,11 +504,19 @@
   Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (tab) {
     tab.addEventListener("click", function () {
       state.tab = tab.dataset.tab;
+      state.admin = "全部";
       Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (t) {
         t.classList.toggle("active", t === tab);
       });
+      renderAdminFilter();
       renderCityList();
+      loadMarkerTemps();
     });
+  });
+  adminFilter.addEventListener("change", function () {
+    state.admin = adminFilter.value;
+    renderCityList();
+    loadMarkerTemps();
   });
 
   // ---------- 选中城市 ----------
@@ -523,12 +573,15 @@
 
   // ---------- 刷新与初始化 ----------
   function refreshAll() {
+    state.temps = {};
+    renderCityList();
     loadMarkerTemps();
     if (state.selected) loadCityDetail(state.selected);
   }
   document.getElementById("refreshBtn").addEventListener("click", refreshAll);
   setInterval(refreshAll, 60 * 60 * 1000); // 每小时自动刷新
 
+  renderAdminFilter();
   renderCityList();
   loadMarkerTemps();
   var defaultCity = CITIES.filter(function (c) { return c.name === "长春"; })[0] || CITIES[0];

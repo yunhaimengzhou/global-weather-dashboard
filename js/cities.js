@@ -1,50 +1,7 @@
-// 预置城市列表：全球主要城市 + 中国主要城市
-// 字段：name 中文名，en 英文名，lat 纬度，lon 经度，region 所属（china / world），admin 所属省份或国家
+// 全球主要城市列表（中国地级行政区目录见 js/china-cities.js）
+// 字段：name 中文名，en 英文名，lat 纬度，lon 经度，region 所属（world），admin 所属国家
 // 任意其他城市可通过页面顶部搜索框查询（Open-Meteo 地理编码接口，中英文均可）。
-window.PRESET_CITIES = [
-  // ---------- 中国城市 ----------
-  { name: "北京", en: "Beijing", lat: 39.9042, lon: 116.4074, region: "china", admin: "北京" },
-  { name: "上海", en: "Shanghai", lat: 31.2304, lon: 121.4737, region: "china", admin: "上海" },
-  { name: "广州", en: "Guangzhou", lat: 23.1291, lon: 113.2644, region: "china", admin: "广东" },
-  { name: "深圳", en: "Shenzhen", lat: 22.5431, lon: 114.0579, region: "china", admin: "广东" },
-  { name: "成都", en: "Chengdu", lat: 30.5728, lon: 104.0668, region: "china", admin: "四川" },
-  { name: "重庆", en: "Chongqing", lat: 29.5630, lon: 106.5516, region: "china", admin: "重庆" },
-  { name: "杭州", en: "Hangzhou", lat: 30.2741, lon: 120.1551, region: "china", admin: "浙江" },
-  { name: "武汉", en: "Wuhan", lat: 30.5928, lon: 114.3055, region: "china", admin: "湖北" },
-  { name: "西安", en: "Xi'an", lat: 34.3416, lon: 108.9398, region: "china", admin: "陕西" },
-  { name: "南京", en: "Nanjing", lat: 32.0603, lon: 118.7969, region: "china", admin: "江苏" },
-  { name: "天津", en: "Tianjin", lat: 39.3434, lon: 117.3616, region: "china", admin: "天津" },
-  { name: "苏州", en: "Suzhou", lat: 31.2989, lon: 120.5853, region: "china", admin: "江苏" },
-  { name: "长沙", en: "Changsha", lat: 28.2282, lon: 112.9388, region: "china", admin: "湖南" },
-  { name: "郑州", en: "Zhengzhou", lat: 34.7466, lon: 113.6254, region: "china", admin: "河南" },
-  { name: "青岛", en: "Qingdao", lat: 36.0671, lon: 120.3826, region: "china", admin: "山东" },
-  { name: "济南", en: "Jinan", lat: 36.6512, lon: 117.1201, region: "china", admin: "山东" },
-  { name: "合肥", en: "Hefei", lat: 31.8206, lon: 117.2272, region: "china", admin: "安徽" },
-  { name: "福州", en: "Fuzhou", lat: 26.0745, lon: 119.2965, region: "china", admin: "福建" },
-  { name: "厦门", en: "Xiamen", lat: 24.4798, lon: 118.0894, region: "china", admin: "福建" },
-  { name: "昆明", en: "Kunming", lat: 25.0389, lon: 102.7183, region: "china", admin: "云南" },
-  { name: "贵阳", en: "Guiyang", lat: 26.6470, lon: 106.6302, region: "china", admin: "贵州" },
-  { name: "南宁", en: "Nanning", lat: 22.8170, lon: 108.3669, region: "china", admin: "广西" },
-  { name: "海口", en: "Haikou", lat: 20.0440, lon: 110.1999, region: "china", admin: "海南" },
-  { name: "三亚", en: "Sanya", lat: 18.2528, lon: 109.5120, region: "china", admin: "海南" },
-  { name: "兰州", en: "Lanzhou", lat: 36.0611, lon: 103.8343, region: "china", admin: "甘肃" },
-  { name: "乌鲁木齐", en: "Urumqi", lat: 43.8256, lon: 87.6168, region: "china", admin: "新疆" },
-  { name: "拉萨", en: "Lhasa", lat: 29.6520, lon: 91.1721, region: "china", admin: "西藏" },
-  { name: "呼和浩特", en: "Hohhot", lat: 40.8426, lon: 111.7490, region: "china", admin: "内蒙古" },
-  { name: "太原", en: "Taiyuan", lat: 37.8706, lon: 112.5489, region: "china", admin: "山西" },
-  { name: "石家庄", en: "Shijiazhuang", lat: 38.0428, lon: 114.5149, region: "china", admin: "河北" },
-  { name: "南昌", en: "Nanchang", lat: 28.6820, lon: 115.8579, region: "china", admin: "江西" },
-  { name: "哈尔滨", en: "Harbin", lat: 45.8038, lon: 126.5349, region: "china", admin: "黑龙江" },
-  { name: "长春", en: "Changchun", lat: 43.8868, lon: 125.3245, region: "china", admin: "吉林" },
-  { name: "四平", en: "Siping", lat: 43.1664, lon: 124.3504, region: "china", admin: "吉林" },
-  { name: "吉林市", en: "Jilin", lat: 43.8436, lon: 126.5530, region: "china", admin: "吉林" },
-  { name: "沈阳", en: "Shenyang", lat: 41.8057, lon: 123.4315, region: "china", admin: "辽宁" },
-  { name: "大连", en: "Dalian", lat: 38.9140, lon: 121.6147, region: "china", admin: "辽宁" },
-  { name: "营口", en: "Yingkou", lat: 40.6670, lon: 122.2353, region: "china", admin: "辽宁" },
-  { name: "香港", en: "Hong Kong", lat: 22.3193, lon: 114.1694, region: "china", admin: "香港" },
-  { name: "台北", en: "Taipei", lat: 25.0330, lon: 121.5654, region: "china", admin: "台湾" },
-
-  // ---------- 全球城市 ----------
+window.WORLD_CITIES = [
   { name: "东京", en: "Tokyo", lat: 35.6762, lon: 139.6503, region: "world", admin: "日本" },
   { name: "大阪", en: "Osaka", lat: 34.6937, lon: 135.5023, region: "world", admin: "日本" },
   { name: "首尔", en: "Seoul", lat: 37.5665, lon: 126.9780, region: "world", admin: "韩国" },
