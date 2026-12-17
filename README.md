@@ -7,7 +7,8 @@ A zero-build, zero-dependency static weather dashboard with a draggable globe an
 ## 功能 Features
 
 - 🌍 可拖动旋转的地球仪（Canvas 正射投影，经纬网 + 昼夜明暗渐变，滚轮 / 双指缩放）
-- 📍 预置 80 个城市标记（中国主要城市 + 全球主要城市），按当前温度着色，点击标记或列表查看详情
+- 📍 内置中国 375 个地级行政区（地级市 / 地区 / 自治州 / 盟，含直辖市、省直辖县级市县及港澳台主要城市，覆盖 34 个省级行政区）+ 40 个全球主要城市
+- 🗂️ 城市列表按省份（国内）/ 国家（全球）筛选；温度按当前筛选分批加载，标记按温度着色，点击标记或列表查看详情
 - 🔎 搜索任意城市（中英文均可，Open-Meteo 地理编码接口）
 - 🌡️ 城市详情：当前温度、天气状况、体感温度、相对湿度、风速风向、紫外线、空气质量 AQI（US AQI + PM2.5）、日出日落
 - 📈 未来 24 小时温度曲线
@@ -17,14 +18,11 @@ A zero-build, zero-dependency static weather dashboard with a draggable globe an
 
 ## 截图 Screenshot
 
-> 截图占位：发布前把页面截图保存为 `assets/screenshot.png` 并取消下面一行的注释。
->
-> <!-- ![全球天气动态截图](assets/screenshot.png) -->
+![全球天气动态截图](assets/screenshot.png)
 
 ## 在线演示 Live Demo
 
-> 在线演示占位：部署到 GitHub Pages 后，把链接填在这里，例如
-> `https://<your-github-username>.github.io/global-weather-dashboard/`
+👉 https://yunhaimengzhou.github.io/global-weather-dashboard/
 
 ## 本地运行 Run Locally
 
@@ -54,6 +52,8 @@ npx serve .
 
 天气数据版权归 Open-Meteo 及其数据源所有，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可，使用时请保留出处致谢。特别感谢 Open-Meteo 提供免费开放的气象数据服务。
 
+中国地级行政区名单与中心坐标来自阿里云 DataV 行政区划数据（`geo.datav.aliyun.com` 的 areas_v3 数据集），中心坐标已由 GCJ-02 转换为 WGS-84 以匹配 Open-Meteo；香港、澳门及台湾主要城市坐标经 Open-Meteo 地理编码接口核取（底层为 [GeoNames](https://www.geonames.org/) 数据，CC BY 4.0）。
+
 Weather data by [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
 
 ## 项目结构 Project Structure
@@ -62,7 +62,8 @@ Weather data by [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
 global-weather-dashboard/
 ├── index.html        # 页面入口
 ├── css/style.css     # 样式
-├── js/cities.js      # 预置城市列表
+├── js/china-cities.js # 中国地级行政区目录（375 个）
+├── js/cities.js      # 全球主要城市列表
 ├── js/app.js         # 地球仪渲染、数据请求、详情渲染
 ├── assets/           # 截图等静态资源
 ├── README.md
@@ -73,7 +74,7 @@ global-weather-dashboard/
 
 ## 路线图 Roadmap
 
-- [ ] 内置中国 370 座地级市目录（按省份筛选）
+- [x] 内置中国地级行政区目录（375 个，按省份筛选，v0.2.0）
 - [ ] 地球仪大陆轮廓 / 卫星底图
 - [ ] 收藏城市与本地缓存
 - [ ] 深色 / 浅色主题切换
