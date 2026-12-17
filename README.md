@@ -1,0 +1,83 @@
+# 全球天气动态 · Global Weather Dashboard
+
+一个纯静态、零构建、零依赖的全球天气面板：左侧是可拖动旋转的地球仪，城市标记按温度着色；右侧是城市天气详情。数据来自免费、免密钥的 [Open-Meteo](https://open-meteo.com/) API，打开页面即可使用，不需要注册、不需要 API Key。
+
+A zero-build, zero-dependency static weather dashboard with a draggable globe and per-city weather details, powered by the free, key-less [Open-Meteo](https://open-meteo.com/) API.
+
+## 功能 Features
+
+- 🌍 可拖动旋转的地球仪（Canvas 正射投影，经纬网 + 昼夜明暗渐变，滚轮 / 双指缩放）
+- 📍 预置 80 个城市标记（中国主要城市 + 全球主要城市），按当前温度着色，点击标记或列表查看详情
+- 🔎 搜索任意城市（中英文均可，Open-Meteo 地理编码接口）
+- 🌡️ 城市详情：当前温度、天气状况、体感温度、相对湿度、风速风向、紫外线、空气质量 AQI（US AQI + PM2.5）、日出日落
+- 📈 未来 24 小时温度曲线
+- 📅 未来 10 天预报（天气、降水概率、最低 / 最高温）
+- 🔄 每小时自动刷新，也可手动刷新；加载失败有中文提示与重试
+- 📱 手机端上下布局，触摸拖动 / 捏合缩放
+
+## 截图 Screenshot
+
+> 截图占位：发布前把页面截图保存为 `assets/screenshot.png` 并取消下面一行的注释。
+>
+> <!-- ![全球天气动态截图](assets/screenshot.png) -->
+
+## 在线演示 Live Demo
+
+> 在线演示占位：部署到 GitHub Pages 后，把链接填在这里，例如
+> `https://<your-github-username>.github.io/global-weather-dashboard/`
+
+## 本地运行 Run Locally
+
+零构建、零依赖安装，任意静态服务器即可：
+
+```bash
+# 方式一：Python（系统自带）
+cd global-weather-dashboard
+python3 -m http.server 8000
+# 浏览器打开 http://localhost:8000
+
+# 方式二：Node
+npx serve .
+```
+
+也可以直接双击 `index.html` 打开（部分浏览器对 `file://` 的 fetch 有限制，推荐用上面的静态服务器）。
+
+## 数据来源 Data Sources
+
+全部来自 [Open-Meteo](https://open-meteo.com/) 的免费 API（无需密钥）：
+
+| 用途 | 接口 |
+| --- | --- |
+| 天气预报 | `https://api.open-meteo.com/v1/forecast` |
+| 空气质量 | `https://air-quality-api.open-meteo.com/v1/air-quality` |
+| 城市搜索 | `https://geocoding-api.open-meteo.com/v1/search` |
+
+天气数据版权归 Open-Meteo 及其数据源所有，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可，使用时请保留出处致谢。特别感谢 Open-Meteo 提供免费开放的气象数据服务。
+
+Weather data by [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
+
+## 项目结构 Project Structure
+
+```
+global-weather-dashboard/
+├── index.html        # 页面入口
+├── css/style.css     # 样式
+├── js/cities.js      # 预置城市列表
+├── js/app.js         # 地球仪渲染、数据请求、详情渲染
+├── assets/           # 截图等静态资源
+├── README.md
+├── CONTRIBUTING.md
+├── CHANGELOG.md
+└── LICENSE
+```
+
+## 路线图 Roadmap
+
+- [ ] 内置中国 370 座地级市目录（按省份筛选）
+- [ ] 地球仪大陆轮廓 / 卫星底图
+- [ ] 收藏城市与本地缓存
+- [ ] 深色 / 浅色主题切换
+
+## 许可证 License
+
+[MIT](LICENSE) © yunhaimengzhou

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>全球天气动态 · Global Weather Dashboard</title>
+<meta name="description" content="可拖动旋转的地球仪 + 全球城市天气详情，数据来自免费免密钥的 Open-Meteo API。">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>🌍 全球天气动态</h1>
+  <div class="search-box">
+    <input id="searchInput" type="text" placeholder="搜索任意城市（中英文均可，如：南京 / Tokyo）" autocomplete="off">
+    <div id="searchResults" class="search-results" hidden></div>
+  </div>
+  <button id="refreshBtn" type="button" title="立即刷新数据">⟳ 刷新</button>
+</header>
+
+<main class="layout">
+  <!-- 左侧：地球仪 + 城市列表 -->
+  <section class="left">
+    <div class="globe-wrap">
+      <canvas id="globe" aria-label="可拖动旋转的地球仪"></canvas>
+      <div class="globe-hint">拖动旋转 · 滚轮缩放 · 点击标记看详情</div>
+      <div class="legend">
+        <span>冷</span>
+        <span class="legend-bar"></span>
+        <span>热</span>
+      </div>
+    </div>
+    <div class="city-panel">
+      <div class="tabs">
+        <button class="tab active" data-tab="china" type="button">中国城市</button>
+        <button class="tab" data-tab="world" type="button">全球城市</button>
+      </div>
+      <div id="cityList" class="city-list"></div>
+    </div>
+  </section>
+
+  <!-- 右侧：城市详情 -->
+  <section class="right">
+    <div id="detail" class="detail">
+      <p class="placeholder">正在加载天气数据…</p>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  数据来源：<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（免费、免密钥） ·
+  每小时自动刷新 · 本页面为开源项目，MIT 许可证
+</footer>
+
+<script src="js/cities.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
