@@ -6,7 +6,7 @@ A zero-build, zero-dependency static weather dashboard with a draggable globe an
 
 ## 功能 Features
 
-- 🌍 可拖动旋转的地球仪（Canvas 正射投影，经纬网 + 昼夜明暗渐变，滚轮 / 双指缩放）
+- 🌍 可拖动旋转的地球仪（Canvas 正射投影，Natural Earth 大陆轮廓底图 + 经纬网 + 昼夜明暗渐变，滚轮 / 双指缩放）
 - 📍 内置中国 375 个地级行政区（地级市 / 地区 / 自治州 / 盟，含直辖市、省直辖县级市县及港澳台主要城市，覆盖 34 个省级行政区）+ 40 个全球主要城市
 - 🗂️ 城市列表按省份（国内）/ 国家（全球）筛选；温度按当前筛选分批加载，标记按温度着色，点击标记或列表查看详情
 - 🔎 搜索任意城市（中英文均可，Open-Meteo 地理编码接口）
@@ -54,6 +54,8 @@ npx serve .
 
 中国地级行政区名单与中心坐标来自阿里云 DataV 行政区划数据（`geo.datav.aliyun.com` 的 areas_v3 数据集），中心坐标已由 GCJ-02 转换为 WGS-84 以匹配 Open-Meteo；香港、澳门及台湾主要城市坐标经 Open-Meteo 地理编码接口核取（底层为 [GeoNames](https://www.geonames.org/) 数据，CC BY 4.0）。
 
+地球仪陆地轮廓来自 [Natural Earth](https://www.naturalearthdata.com/) 110m Land Polygons（`ne_110m_land`），该数据为公共领域（Public Domain），可自由使用；本项目对其做了 Douglas-Peucker 简化（容差 0.08°）并保留 2 位小数坐标，生成 `js/land.js`（约 54KB）。底图仅含全球陆地轮廓，不含任何国界或行政区界线。
+
 Weather data by [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
 
 ## 项目结构 Project Structure
@@ -62,6 +64,7 @@ Weather data by [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
 global-weather-dashboard/
 ├── index.html        # 页面入口
 ├── css/style.css     # 样式
+├── js/land.js        # 全球陆地轮廓数据（Natural Earth，公共领域）
 ├── js/china-cities.js # 中国地级行政区目录（375 个）
 ├── js/cities.js      # 全球主要城市列表
 ├── js/app.js         # 地球仪渲染、数据请求、详情渲染
@@ -75,7 +78,8 @@ global-weather-dashboard/
 ## 路线图 Roadmap
 
 - [x] 内置中国地级行政区目录（375 个，按省份筛选，v0.2.0）
-- [ ] 地球仪大陆轮廓 / 卫星底图
+- [x] 地球仪大陆轮廓底图（Natural Earth，v0.3.0）
+- [ ] 卫星底图（纹理体积与逐像素映射性能待评估，暂缓）
 - [ ] 收藏城市与本地缓存
 - [ ] 深色 / 浅色主题切换
 
