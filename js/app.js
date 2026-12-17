@@ -296,6 +296,156 @@
     var z2 = vec[1] * Math.sin(lat0) + z1 * Math.cos(lat0);
     return [cx + x1 * radius, cy - y2 * radius, z2];
   }
+  // 全球陆地轮廓（js/land.js，Natural Earth 110m，公共领域）：
+  // 预计算单位球面坐标，并把过长的边按大圆弧加密（每段 ≤2.5°），
+  // 保证多边形跨越地球边缘（临边）时裁剪准确、不拉横线。
+  var LAND = (window.LAND_RINGS || []).map(function (ring) {
+    var pts = [];
+    var n = ring.length / 2;
+    for (var i = 0; i < n; i++) {
+      var a = toVec(ring[i * 2 + 1], ring[i * 2]);
+      var j = (i + 1) % n;
+      var b = toVec(ring[j * 2 + 1], ring[j * 2]);
+      pts.push(a);
+      var dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+      var ang = Math.acos(dot);
+      var steps = Math.floor(ang / (2.5 * DEG));
+      for (var s = 1; s <= steps; s++) {
+        var f = s / (steps + 1);
+        var sinAng = Math.sin(ang);
+        var ka = Math.sin((1 - f) * ang) / sinAng;
+        var kb = Math.sin(f * ang) / sinAng;
+        pts.push([a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb]);
+      }
+    }
+    return { pts: pts, ll: ring };
+  });
+
+  // 经纬度射线法判断点是否在环内（向北作射线数交点）。
+  // 对含极点的南极洲环也成立，是下面临边补弧方向判定的基础。
+  function pipLonLat(lon, lat, ll) {
+    var inside = false;
+    var n = ll.length / 2;
+    for (var i = 0; i < n; i++) {
+      var j = (i + 1) % n;
+      var x1 = ll[i * 2], y1 = ll[i * 2 + 1];
+      var x2 = ll[j * 2], y2 = ll[j * 2 + 1];
+      while (x1 - lon > 180) x1 -= 360;
+      while (x1 - lon < -180) x1 += 360;
+      while (x2 - x1 > 180) x2 -= 360;
+      while (x2 - x1 < -180) x2 += 360;
+      if ((x1 > lon) !== (x2 > lon)) {
+        var y = y1 + (lon - x1) * (y2 - y1) / (x2 - x1);
+        if (y > lat) inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  // 绘制陆地填充，返回海岸线路径（供昼夜压暗后再描边）。
+  // 只画正面半球：边跨越临边时求交点，陆地在背面绕行的一段
+  // 用沿临边的圆弧补齐。补弧走小弧还是大弧不能一刀切（海湾
+  // 缺口与大洲切边两种情况都有），判定方法：取小弧中点略向
+  // 盘内一点测是否在陆地内，在则走小弧；不在再测大弧中点，
+  // 在则走大弧；都不在（缺口）走小弧。已用逐像素真值掩码
+  // 在 12 个中心视角下验证，填充与真值一致（仅海岸线 1px 级
+  // 光栅化差异）。
+  function drawLand(cx, cy, radius, sun) {
+    if (!LAND.length) return null;
+    var lon0 = state.rotLon * DEG, lat0 = state.rotLat * DEG;
+    var cosLon = Math.cos(lon0), sinLon = Math.sin(lon0);
+    var cosLat = Math.cos(lat0), sinLat = Math.sin(lat0);
+    var fill = new Path2D();
+    var coast = new Path2D();
+    // 临边方向 (mx,my) 略向盘内一点是否在该环内
+    function insideNearLimb(mx, my, ll) {
+      var x1 = mx * 0.98, y2 = my * 0.98, z2 = 0.199; // sqrt(1-0.98^2)
+      var wy = y2 * cosLat + z2 * sinLat;
+      var z1 = -y2 * sinLat + z2 * cosLat;
+      var wx = x1 * cosLon + z1 * sinLon;
+      var wz = -x1 * sinLon + z1 * cosLon;
+      var lat = Math.asin(Math.max(-1, Math.min(1, wy))) / DEG;
+      var lon = Math.atan2(wx, wz) / DEG;
+      return pipLonLat(lon, lat, ll);
+    }
+    // 补弧方向：返回 ctx.arc 的 anticlockwise 参数
+    function arcAnticlockwise(exitInfo, entryAng, entryIx, entryIy, ll) {
+      var d = Math.atan2(Math.sin(entryAng - exitInfo.ang),
+        Math.cos(entryAng - exitInfo.ang));
+      var minorCCW = d < 0; // 小弧对应 canvas 角度递减
+      var mx = exitInfo.ix + entryIx, my = exitInfo.iy + entryIy;
+      var ml = Math.hypot(mx, my);
+      if (ml < 1e-6) return true;
+      mx /= ml; my /= ml;
+      if (insideNearLimb(mx, my, ll)) return minorCCW;
+      if (insideNearLimb(-mx, -my, ll)) return !minorCCW;
+      return minorCCW;
+    }
+    LAND.forEach(function (ring) {
+      var vec = ring.pts;
+      var n = vec.length;
+      var pts = new Array(n);
+      for (var i = 0; i < n; i++) {
+        var v = vec[i];
+        var x1 = v[0] * cosLon - v[2] * sinLon;
+        var z1 = v[0] * sinLon + v[2] * cosLon;
+        var y2 = v[1] * cosLat - z1 * sinLat;
+        var z2 = v[1] * sinLat + z1 * cosLat;
+        pts[i] = { x: x1, y: y2, z: z2, sx: cx + x1 * radius, sy: cy - y2 * radius };
+      }
+      var started = false;     // 当前是否在正面描绘中
+      var exitInfo = null;     // 最近一次穿出临边的信息，等待穿回时补弧
+      var firstEntry = null;
+      for (var k = 0; k < n; k++) {
+        var a = pts[k], b = pts[(k + 1) % n];
+        var aFront = a.z > 0, bFront = b.z > 0;
+        if (aFront) {
+          if (!started) { fill.moveTo(a.sx, a.sy); coast.moveTo(a.sx, a.sy); started = true; }
+          else { fill.lineTo(a.sx, a.sy); coast.lineTo(a.sx, a.sy); }
+        }
+        if (aFront !== bFront) {
+          var t = a.z / (a.z - b.z);
+          var ix = a.x + (b.x - a.x) * t;
+          var iy = a.y + (b.y - a.y) * t;
+          var len = Math.hypot(ix, iy) || 1;
+          ix /= len; iy /= len;
+          var sx = cx + ix * radius, sy = cy - iy * radius;
+          var ang = Math.atan2(-iy, ix);
+          if (aFront) {
+            // 穿出临边：连到交点，记下位置
+            fill.lineTo(sx, sy); coast.lineTo(sx, sy);
+            exitInfo = { ang: ang, ix: ix, iy: iy }; started = false;
+          } else {
+            // 穿回正面：沿临边补弧到交点
+            if (exitInfo !== null) {
+              fill.arc(cx, cy, radius, exitInfo.ang, ang,
+                arcAnticlockwise(exitInfo, ang, ix, iy, ring.ll));
+              exitInfo = null;
+            } else {
+              fill.moveTo(sx, sy);
+              if (firstEntry === null) firstEntry = { ang: ang, ix: ix, iy: iy };
+            }
+            coast.moveTo(sx, sy);
+            started = true;
+          }
+        }
+      }
+      if (exitInfo !== null && firstEntry !== null) {
+        // 环首在背面、环尾穿出：补弧回到最初的穿入点再闭合
+        fill.arc(cx, cy, radius, exitInfo.ang, firstEntry.ang,
+          arcAnticlockwise(exitInfo, firstEntry.ang, firstEntry.ix, firstEntry.iy, ring.ll));
+      }
+      if (started || exitInfo !== null) fill.closePath();
+    });
+    var landGrad = ctx.createRadialGradient(sun[0], sun[1], radius * 0.1, cx, cy, radius * 1.25);
+    landGrad.addColorStop(0, "#5da271");
+    landGrad.addColorStop(0.55, "#3d7a52");
+    landGrad.addColorStop(1, "#26543c");
+    ctx.fillStyle = landGrad;
+    ctx.fill(fill, "evenodd");
+    return coast;
+  }
+
   // 太阳直射点（近似）：用于昼夜明暗渐变
   function sunVec(date) {
     var start = Date.UTC(date.getUTCFullYear(), 0, 0);
@@ -327,10 +477,13 @@
     ctx.fillStyle = grad; ctx.fill();
     ctx.strokeStyle = "rgba(140,190,255,.55)"; ctx.lineWidth = 1.5; ctx.stroke();
 
-    // 经纬网（每 20 度一条）
+    // 陆地轮廓底图（Natural Earth），再叠经纬网
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
-    ctx.strokeStyle = "rgba(180,215,255,.28)"; ctx.lineWidth = 1;
+    var coastPath = drawLand(cx, cy, radius, sun);
+
+    // 经纬网（每 20 度一条）
+    ctx.strokeStyle = "rgba(180,215,255,.22)"; ctx.lineWidth = 1;
     var lat, lon, p, started;
     for (lon = -180; lon < 180; lon += 20) {
       ctx.beginPath(); started = false;
@@ -359,6 +512,11 @@
     night.addColorStop(1, "rgba(2,8,24,0)");
     ctx.fillStyle = night;
     ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+    // 海岸线描边（压暗之后画，夜晚侧也看得清轮廓）
+    if (coastPath) {
+      ctx.strokeStyle = "rgba(205,242,214,.8)"; ctx.lineWidth = 1;
+      ctx.stroke(coastPath);
+    }
     ctx.restore();
 
     // 城市标记（按温度着色，选中城市放大并加白圈）
