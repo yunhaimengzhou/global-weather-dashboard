@@ -76,7 +76,13 @@ body {
 .city-panel {
   background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 12px;
 }
-.tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+.tabs { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+#adminFilter {
+  padding: 6px 10px; border-radius: 999px; cursor: pointer; font-size: 14px;
+  border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+  max-width: 180px;
+}
+.city-count { color: var(--muted); font-size: 13px; }
 .tab {
   padding: 6px 14px; border-radius: 999px; cursor: pointer; font-size: 14px;
   border: 1px solid var(--border); background: transparent; color: var(--muted);
