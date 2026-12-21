@@ -29,6 +29,13 @@
         <span>热</span>
       </div>
     </div>
+    <div class="city-panel fav-panel">
+      <div class="fav-head">
+        <span>⭐ 我的收藏</span>
+        <span class="fav-tip">收藏、上次城市与天气缓存只保存在本机浏览器</span>
+      </div>
+      <div id="favList" class="fav-list"></div>
+    </div>
     <div class="city-panel">
       <div class="tabs">
         <button class="tab active" data-tab="china" type="button">中国城市</button>
@@ -51,7 +58,8 @@
 <footer class="footer">
   数据来源：<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（免费、免密钥） ·
   陆地轮廓：<a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>（公共领域） ·
-  每小时自动刷新 · 城市目录来源见 README · 本页面为开源项目，MIT 许可证
+  每小时自动刷新 · 收藏与天气缓存保存在本机浏览器（localStorage），断网时显示缓存 ·
+  城市目录来源见 README · 本页面为开源项目，MIT 许可证
 </footer>
 
 <script src="js/land.js"></script>
