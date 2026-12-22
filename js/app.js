@@ -36,12 +36,15 @@
   var adminFilter = document.getElementById("adminFilter");
   var cityCountEl = document.getElementById("cityCount");
   var favListEl = document.getElementById("favList");
+  var comparePanelEl = document.getElementById("comparePanel");
+  var statusBannerEl = document.getElementById("statusBanner");
 
   // ---------- 本地存储（收藏 / 上次城市 / 天气缓存，只存本机浏览器） ----------
   var LS_FAVORITES = "gwd:favorites:v1";
   var LS_LAST_CITY = "gwd:lastCity:v1";
   var LS_DETAIL_CACHE = "gwd:detailCache:v1";
   var LS_TEMPS_CACHE = "gwd:tempsCache:v1";
+  var LS_COMPARE = "gwd:compare:v1";
   var DETAIL_CACHE_MAX = 20;      // 最多缓存 20 个城市详情，防止撑爆 localStorage
   var TEMP_FRESH_MS = 30 * 60 * 1000; // 标记温度 30 分钟内视为新鲜
   function lsGet(key, fallback) {
@@ -163,6 +166,7 @@
       renderDetail(lastDetailRender.city, lastDetailRender.fc, lastDetailRender.aq,
         lastDetailRender.notice, lastDetailRender.showRetry);
     }
+    if (redrawDetail) renderCompare(); // 对比曲线/色点随主题配色重画
   }
   if (themeBtn) {
     themeBtn.addEventListener("click", function () {
@@ -223,6 +227,23 @@
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     }
   }
+
+  // 多城市对比（2–5 个）：选择保存在本机；首次使用默认带上前几个收藏城市，
+  // 用户增删后以保存的选择为准（删空也尊重，不再自动带收藏）。
+  var COMPARE_MAX = 5;
+  var compareCities = (function () {
+    var raw = lsGet(LS_COMPARE, null);
+    var list = Array.isArray(raw) ? raw : favorites.slice(0, 3);
+    var seen = {}, out = [];
+    list.forEach(function (c) {
+      if (!validCity(c) || out.length >= COMPARE_MAX) return;
+      c = canonicalCity(slimCity(c));
+      if (!seen[cityKey(c)]) { seen[cityKey(c)] = true; out.push(slimCity(c)); }
+    });
+    return out;
+  })();
+  var compareData = {}; // cityKey -> {city, fc, aq, fromCache, savedAt, error, loading}
+  var compareSeq = 0;   // 对比列表变化后旧批次结果不许回填
 
   // 城市详情缓存：打开先显示缓存再后台刷新，断网时显示缓存并注明时间
   var detailCache = (function () {
@@ -466,42 +487,34 @@
     });
     return chain;
   }
-  // 拉取单个城市详情：预报 + 空气质量（空气质量失败时降级为无数据）。
-  // 有本地缓存时先立即显示缓存再后台刷新；刷新失败保留缓存并注明时间；
-  // 快速切换城市时旧请求的结果不许覆盖新选中的城市（detailSeq 竞态防护）。
-  var detailSeq = 0;
+  // ---------- 气象数据层（详情与对比共用；v0.7 图层/时间轴也走这里） ----------
+  // 统一入口 fetchCityWeather(city, forceNew) -> Promise<{fc, aq, fromCache, savedAt, error?}>
+  // 约定（为 v0.7 热力图/时间轴预留，届时在此层扩展批量图层数据接口）：
+  // - 配额：缓存新鲜（30 分钟）直接返回不发请求；同城并发共享一个请求；
+  //   批量场景由调用方限并发（如对比限 2），图层数据应走多坐标批量接口而非逐城请求。
+  // - 缓存：详情缓存与版本守卫（旧请求不覆写新数据）都在此层，调用方不直接写缓存。
+  // - 移动端：返回数据已裁剪（hourly 只保留需要的字段），渲染层按需取 24 小时窗口。
   var detailInFlight = {}; // cityKey -> Promise，同一城市并发请求只发一次、共享结果
-  function loadCityDetail(city, force) {
+  function fetchCityWeather(city, forceNew) {
     var key = cityKey(city);
-    var seq = ++detailSeq;
-    // 换了城市就清掉旧详情的主题重画记录，避免切换主题时把上一个城市画回来
-    if (lastDetailRender && cityKey(lastDetailRender.city) !== key) lastDetailRender = null;
     var cached = getCachedDetail(city);
-    // 缓存还新鲜（30 分钟内）且非强制刷新：直接用缓存，不重复请求接口。
-    // 每小时自动刷新和手动刷新走 force=true，不受影响。
-    if (cached && !force && Date.now() - cached.savedAt < TEMP_FRESH_MS) {
-      renderDetail(city, cached.fc, cached.aq, null, false);
-      return Promise.resolve();
+    if (cached && !forceNew && Date.now() - cached.savedAt < TEMP_FRESH_MS) {
+      return Promise.resolve({ fc: cached.fc, aq: cached.aq,
+        fromCache: true, savedAt: cached.savedAt });
     }
-    if (cached) {
-      renderDetail(city, cached.fc, cached.aq,
-        "📦 显示本地缓存（缓存于 " + fmtCacheTime(cached.savedAt) + "），正在后台刷新…", false);
-    } else {
-      detailEl.innerHTML = '<p class="placeholder">正在加载 ' + esc(city.name) + ' 的天气…</p>';
-    }
-    var forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + city.lat +
-      "&longitude=" + city.lon +
-      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m" +
-      // hourly 只画温度曲线，未用的降水概率/天气代码字段不请求（省流量与缓存体积）
-      "&hourly=temperature_2m" +
-      "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
-      "&timezone=auto&forecast_days=10";
-    var aqUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + city.lat +
-      "&longitude=" + city.lon + "&current=us_aqi,pm2_5";
     var request = detailInFlight[key];
-    if (!request || force) {
+    if (!request || forceNew) {
       var fetchedAt = Date.now();
       var reqSeq = nextDataSeq();
+      var forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + city.lat +
+        "&longitude=" + city.lon +
+        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m" +
+        // hourly 只取曲线与对比需要的温度、降水概率，未用字段不请求（省流量与缓存体积）
+        "&hourly=temperature_2m,precipitation_probability" +
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
+        "&timezone=auto&forecast_days=10";
+      var aqUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + city.lat +
+        "&longitude=" + city.lon + "&current=us_aqi,pm2_5";
       var aqPromise = fetchJSON(aqUrl).catch(function () { return null; });
       request = Promise.all([fetchJSON(forecastUrl), aqPromise]).then(function (res) {
         if (!res[0] || !res[0].current) throw new Error("数据为空");
@@ -520,7 +533,14 @@
             renderFavorites();
           }
         }
-        return res;
+        return { fc: res[0], aq: res[1], fromCache: false, savedAt: fetchedAt };
+      }).catch(function (err) {
+        // 有缓存时降级返回缓存并带上错误，调用方决定提示方式；无缓存才抛错
+        if (cached) {
+          return { fc: cached.fc, aq: cached.aq, fromCache: true,
+            savedAt: cached.savedAt, error: err };
+        }
+        throw err;
       });
       detailInFlight[key] = request;
       var clearInFlight = function () {
@@ -528,17 +548,42 @@
       };
       request.then(clearInFlight, clearInFlight);
     }
-    return request.then(function (res) {
+    return request;
+  }
+
+  // 拉取单个城市详情并渲染：有本地缓存时先立即显示缓存再后台刷新；
+  // 刷新失败保留缓存并注明时间；快速切换城市时旧请求的结果不许覆盖
+  // 新选中的城市（detailSeq 竞态防护）。
+  var detailSeq = 0;
+  function loadCityDetail(city, force) {
+    var key = cityKey(city);
+    var seq = ++detailSeq;
+    // 换了城市就清掉旧详情的主题重画记录，避免切换主题时把上一个城市画回来
+    if (lastDetailRender && cityKey(lastDetailRender.city) !== key) lastDetailRender = null;
+    var cached = getCachedDetail(city);
+    // 缓存还新鲜（30 分钟内）且非强制刷新：直接用缓存，不重复请求接口。
+    // 每小时自动刷新和手动刷新走 force=true，不受影响。
+    if (cached && !force && Date.now() - cached.savedAt < TEMP_FRESH_MS) {
+      renderDetail(city, cached.fc, cached.aq, null, false);
+      return Promise.resolve();
+    }
+    if (cached) {
+      renderDetail(city, cached.fc, cached.aq,
+        "📦 显示本地缓存（缓存于 " + fmtCacheTime(cached.savedAt) + "），正在后台刷新…", false);
+    } else {
+      detailEl.innerHTML = '<p class="placeholder">正在加载 ' + esc(city.name) + ' 的天气…</p>';
+    }
+    return fetchCityWeather(city, force).then(function (res) {
       if (seq !== detailSeq) return; // 已切换到别的城市，不覆盖当前详情
-      renderDetail(city, res[0], res[1], null, false);
-    }).catch(function (err) {
-      if (seq !== detailSeq) return;
-      if (cached) {
-        renderDetail(city, cached.fc, cached.aq,
-          "⚠️ 网络刷新失败（" + err.message + "），显示本地缓存（缓存于 " +
-          fmtCacheTime(cached.savedAt) + "）", true);
+      if (res.error && cached) {
+        renderDetail(city, res.fc, res.aq,
+          "⚠️ 网络刷新失败（" + res.error.message + "），显示本地缓存（缓存于 " +
+          fmtCacheTime(res.savedAt) + "）", true);
         return;
       }
+      renderDetail(city, res.fc, res.aq, null, false);
+    }).catch(function (err) {
+      if (seq !== detailSeq) return;
       detailEl.innerHTML =
         '<div class="error-box"><p>😢 ' + esc(city.name) + ' 的天气数据加载失败（' + esc(err.message) +
         '）。<br>请检查网络连接后重试。</p>' +
@@ -562,6 +607,7 @@
     var sunset = daily.sunset && daily.sunset[0] ? String(daily.sunset[0]).slice(11, 16) : "—";
     var sub = [city.admin, city.en, fc && fc.timezone].filter(Boolean).join(" · ");
     var fav = isFavorite(city);
+    var inCompare = isInCompare(city);
     // 缺失值只显示“—”，不拼单位（避免“—°C”这类怪显示）
     function withUnit(v, unit, digits) {
       return v === null || v === undefined || isNaN(v) ? "—" : fmt(v, digits) + unit;
@@ -575,8 +621,12 @@
     }
     html += '<div class="detail-head"><div><h2>' + weatherIcon(cur.weather_code, cur.is_day) + " " + esc(city.name) +
       '</h2><div class="sub">' + esc(sub) + '</div>' +
-      '<button class="fav-btn' + (fav ? " active" : "") + '" id="favBtn" type="button" aria-pressed="' +
-      (fav ? "true" : "false") + '">' + (fav ? "★ 已收藏" : "☆ 收藏") + "</button></div>" +
+      '<div class="detail-actions"><button class="fav-btn' + (fav ? " active" : "") +
+      '" id="favBtn" type="button" aria-pressed="' +
+      (fav ? "true" : "false") + '">' + (fav ? "★ 已收藏" : "☆ 收藏") + "</button>" +
+      '<button class="compare-btn' + (inCompare ? " active" : "") +
+      '" id="compareBtn" type="button" aria-pressed="' + (inCompare ? "true" : "false") + '">' +
+      (inCompare ? "✓ 已加入对比" : "⇄ 加入对比") + "</button></div></div>" +
       '<div style="text-align:right"><div class="big-temp">' + fmt(cur.temperature_2m) + '°</div>' +
       '<div class="condition">' + weatherText(cur.weather_code) + "</div></div></div>";
 
@@ -617,6 +667,9 @@
     detailEl.innerHTML = html;
     document.getElementById("favBtn").addEventListener("click", function () {
       toggleFavorite(city);
+    });
+    document.getElementById("compareBtn").addEventListener("click", function () {
+      toggleCompare(city);
     });
     var cacheRetryBtn = document.getElementById("cacheRetryBtn");
     if (cacheRetryBtn) {
@@ -1292,6 +1345,10 @@
         "★ " + esc(c.name) +
         '<span class="t" style="color:' + tempColor(t) + '">' +
         (t != null ? " " + Math.round(t) + "°" : "") + "</span></button>" +
+        '<button type="button" class="fav-compare' + (isInCompare(c) ? " active" : "") +
+        '" data-compare-fi="' + i + '" title="' +
+        (isInCompare(c) ? "移出对比" : "加入对比") + esc(c.name) + '">' +
+        (isInCompare(c) ? "✓对比" : "+对比") + "</button>" +
         '<button type="button" class="fav-remove" data-remove-fi="' + i +
         '" title="取消收藏' + esc(c.name) + '" aria-label="取消收藏' + esc(c.name) +
         '">×</button></span>';
@@ -1299,6 +1356,12 @@
   }
   if (favListEl) {
     favListEl.addEventListener("click", function (e) {
+      var cmp = e.target.closest("[data-compare-fi]");
+      if (cmp) {
+        var cc = favorites[Number(cmp.dataset.compareFi)];
+        if (cc) toggleCompare(cc);
+        return;
+      }
       var remove = e.target.closest("[data-remove-fi]");
       if (remove) {
         var rc = favorites[Number(remove.dataset.removeFi)];
@@ -1312,6 +1375,268 @@
       }
     });
   }
+  // ---------- 多城市对比（2–5 城） ----------
+  var COMPARE_COLORS = {
+    dark: ["#4da3ff", "#ff7b54", "#3fd68f", "#ffd166", "#c792ea"],
+    light: ["#1c6dd0", "#e85d3d", "#1d9e6c", "#c07f02", "#8e44ad"]
+  };
+  function compareColor(i) { return COMPARE_COLORS[currentTheme][i % COMPARE_COLORS[currentTheme].length]; }
+  function isInCompare(city) {
+    if (!validCity(city)) return false;
+    var key = cityKey(canonicalCity(city));
+    return compareCities.some(function (c) { return cityKey(c) === key; });
+  }
+  function toggleCompare(city) {
+    if (!validCity(city)) return;
+    city = canonicalCity(city);
+    var key = cityKey(city);
+    if (isInCompare(city)) {
+      compareCities = compareCities.filter(function (c) { return cityKey(c) !== key; });
+      delete compareData[key];
+    } else {
+      if (compareCities.length >= COMPARE_MAX) {
+        showStatus("对比最多 " + COMPARE_MAX + " 个城市，先移出一个再添加。", 3500);
+        return;
+      }
+      compareCities.push(slimCity(city));
+    }
+    lsSet(LS_COMPARE, compareCities);
+    renderFavorites();
+    renderCompare();
+    loadCompare(false);
+    var btn = document.getElementById("compareBtn");
+    if (btn && state.selected && cityKey(state.selected) === key) {
+      var on = isInCompare(city);
+      btn.textContent = on ? "✓ 已加入对比" : "⇄ 加入对比";
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  // 加载对比数据：复用数据层缓存/竞态守卫，限并发 2 防配额突发，
+  // 单城失败只降级该列（有缓存显示缓存），不拖垮整表。
+  function loadCompare(force) {
+    var seq = ++compareSeq;
+    var queue = compareCities.slice();
+    if (!queue.length) { renderCompare(); return Promise.resolve(); }
+    queue.forEach(function (c) {
+      var k = cityKey(c);
+      if (!compareData[k]) compareData[k] = { city: c, loading: true };
+    });
+    renderCompare();
+    var idx = 0;
+    function worker() {
+      if (idx >= queue.length) return Promise.resolve();
+      var city = queue[idx++];
+      return fetchCityWeather(city, force).then(function (res) {
+        if (seq !== compareSeq) return;
+        compareData[cityKey(city)] = { city: city, fc: res.fc, aq: res.aq,
+          fromCache: res.fromCache, savedAt: res.savedAt, error: res.error || null };
+        renderCompare();
+      }).catch(function (err) {
+        if (seq !== compareSeq) return;
+        compareData[cityKey(city)] = { city: city, error: err };
+        renderCompare();
+      }).then(worker);
+    }
+    return Promise.all([worker(), worker()]);
+  }
+  // 从详情数据提取对比指标；降水概率取未来 24 小时最高（旧缓存无小时降水时
+  // 退到今日预报降水概率），其余取当前值。
+  function compareMetrics(entry) {
+    var fc = (entry && entry.fc) || {};
+    var cur = fc.current || {};
+    var hourly = fc.hourly || {};
+    var precip = null;
+    if (Array.isArray(hourly.time) && Array.isArray(hourly.precipitation_probability)) {
+      var hourKey = cur.time ? String(cur.time).slice(0, 13) + ":00" : null;
+      var start = hourKey ? hourly.time.indexOf(hourKey) : 0;
+      if (start < 0) start = 0;
+      for (var i = start; i < Math.min(start + 24, hourly.time.length); i++) {
+        if (isNum(hourly.precipitation_probability[i])) {
+          precip = precip === null ? hourly.precipitation_probability[i] :
+            Math.max(precip, hourly.precipitation_probability[i]);
+        }
+      }
+    }
+    if (precip === null && fc.daily &&
+        Array.isArray(fc.daily.precipitation_probability_max)) {
+      precip = fc.daily.precipitation_probability_max[0];
+    }
+    return {
+      temp: cur.temperature_2m,
+      precip: precip,
+      humidity: cur.relative_humidity_2m,
+      wind: cur.wind_speed_10m,
+      windDir: windDir(cur.wind_direction_10m),
+      aqi: entry && entry.aq && entry.aq.current ? entry.aq.current.us_aqi : null
+    };
+  }
+  function compareHourlyTemps(entry) {
+    var fc = (entry && entry.fc) || {};
+    var hourly = fc.hourly || {};
+    var out = [];
+    if (!Array.isArray(hourly.time) || !Array.isArray(hourly.temperature_2m)) return out;
+    var hourKey = fc.current && fc.current.time ?
+      String(fc.current.time).slice(0, 13) + ":00" : null;
+    var start = hourKey ? hourly.time.indexOf(hourKey) : 0;
+    if (start < 0) start = 0;
+    for (var i = start; i < Math.min(start + 24, hourly.time.length); i++) {
+      out.push(isNum(hourly.temperature_2m[i]) ? hourly.temperature_2m[i] : null);
+    }
+    return out;
+  }
+  function renderCompare() {
+    if (!comparePanelEl || !compareCities) return;
+    var html = '<div class="compare-head"><h3>⇄ 多城市对比</h3>' +
+      '<span class="compare-tip">2–' + COMPARE_MAX + ' 个城市 · 选择保存在本机</span></div>';
+    html += '<div class="compare-chips">';
+    compareCities.forEach(function (c, i) {
+      html += '<span class="compare-chip"><span class="compare-dot" style="background:' +
+        compareColor(i) + '"></span>' + esc(c.name) +
+        '<button type="button" class="compare-remove" data-compare-remove="' + i +
+        '" title="移出对比" aria-label="移出对比' + esc(c.name) + '">×</button></span>';
+    });
+    if (state.selected && !isInCompare(state.selected) &&
+        compareCities.length < COMPARE_MAX) {
+      html += '<button type="button" class="compare-add" id="compareAddCurrent">+ 加入当前城市（' +
+        esc(state.selected.name) + "）</button>";
+    }
+    html += "</div>";
+    if (compareCities.length < 2) {
+      html += '<p class="compare-empty">再加入 ' + (2 - compareCities.length) +
+        ' 个城市即可对比：在城市详情点「加入对比」，或在收藏栏点「+对比」。</p>';
+    }
+    if (compareCities.length) {
+      var metrics = compareCities.map(function (c) {
+        return compareMetrics(compareData[cityKey(c)]);
+      });
+      function cell(i, fn) {
+        var entry = compareData[cityKey(compareCities[i])];
+        if (entry && entry.loading && !entry.fc) return "加载中…";
+        if (entry && entry.error && !entry.fc) return "加载失败";
+        return fn(metrics[i]);
+      }
+      function num(v, unit) { return isNum(v) ? fmt(v) + unit : "—"; }
+      html += '<div class="compare-table-wrap"><table class="compare-table"><thead><tr>' +
+        '<th class="metric">指标</th>' +
+        compareCities.map(function (c, i) {
+          return '<th><span class="compare-dot" style="background:' + compareColor(i) +
+            ';display:inline-block;vertical-align:middle;margin-right:4px"></span>' +
+            esc(c.name) + "</th>";
+        }).join("") + "</tr></thead><tbody>";
+      var rows = [
+        ["当前温度", function (m) {
+          return '<span class="big">' + num(m.temp, "°") + "</span>";
+        }],
+        ["降水概率", function (m) { return num(m.precip, "%"); }],
+        ["湿度", function (m) { return num(m.humidity, "%"); }],
+        ["风速", function (m) {
+          return num(m.wind, " km/h") +
+            (m.windDir ? '<span class="sub-note">' + esc(m.windDir) + "</span>" : "");
+        }],
+        ["AQI", function (m) {
+          return num(m.aqi, "") +
+            (isNum(m.aqi) ? '<span class="sub-note">' + aqiLevel(m.aqi) + "</span>" : "");
+        }]
+      ];
+      rows.forEach(function (row) {
+        html += '<tr><td class="metric">' + row[0] + "</td>" +
+          compareCities.map(function (c, i) {
+            return "<td>" + cell(i, row[1]) + "</td>";
+          }).join("") + "</tr>";
+      });
+      html += "</tbody></table></div>";
+      var cacheNotes = compareCities.map(function (c) {
+        var e = compareData[cityKey(c)];
+        return e && e.fromCache && e.savedAt ?
+          c.name + "缓存于 " + fmtCacheTime(e.savedAt) : null;
+      }).filter(Boolean);
+      var withData = compareCities.filter(function (c) {
+        var e = compareData[cityKey(c)];
+        return e && e.fc;
+      }).length;
+      if (compareCities.length >= 2 && withData >= 2) {
+        html += '<h3 class="section-title">未来 24 小时温度曲线</h3>' +
+          '<canvas id="compareChart"></canvas>' +
+          '<p class="compare-note">横轴为各城市当地时间起的未来 24 小时（不同时区城市按各自当地时间对齐）。' +
+          (cacheNotes.length ? "其中 " + esc(cacheNotes.join("、")) + "。" : "") + "</p>";
+      } else if (cacheNotes.length) {
+        html += '<p class="compare-note">' + esc(cacheNotes.join("、")) + "。</p>";
+      }
+    }
+    comparePanelEl.innerHTML = html;
+    var addBtn = document.getElementById("compareAddCurrent");
+    if (addBtn) {
+      addBtn.addEventListener("click", function () {
+        if (state.selected) toggleCompare(state.selected);
+      });
+    }
+    Array.prototype.forEach.call(
+      comparePanelEl.querySelectorAll("[data-compare-remove]"), function (btn) {
+        btn.addEventListener("click", function () {
+          var c = compareCities[Number(btn.dataset.compareRemove)];
+          if (c) toggleCompare(c);
+        });
+      });
+    drawCompareChart();
+  }
+  // 多线温度曲线：null 点断线不连成 0°C，颜色与图例色点一致
+  function drawCompareChart() {
+    var canvas = document.getElementById("compareChart");
+    if (!canvas || compareCities.length < 2) return;
+    var series = compareCities.map(function (c, i) {
+      return { name: c.name, color: compareColor(i),
+        temps: compareHourlyTemps(compareData[cityKey(c)]) };
+    }).filter(function (s) {
+      return s.temps.some(function (t) { return t !== null; });
+    });
+    if (series.length < 2) return;
+    var all = [];
+    series.forEach(function (s) {
+      s.temps.forEach(function (t) { if (t !== null) all.push(t); });
+    });
+    var min = Math.min.apply(null, all), max = Math.max.apply(null, all);
+    if (max - min < 4) { max += 2; min -= 2; }
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    var c = canvas.getContext("2d");
+    c.scale(dpr, dpr);
+    var padL = 40, padR = 12, padT = 16, padB = 26;
+    function X(i) { return padL + (w - padL - padR) * i / 23; }
+    function Y(t) { return padT + (h - padT - padB) * (1 - (t - min) / (max - min)); }
+    c.strokeStyle = palette().chartGrid; c.fillStyle = palette().chartAxis;
+    c.font = "11px sans-serif"; c.lineWidth = 1; c.textAlign = "right";
+    [min, (min + max) / 2, max].forEach(function (t) {
+      c.beginPath(); c.moveTo(padL, Y(t)); c.lineTo(w - padR, Y(t)); c.stroke();
+      c.fillText(Math.round(t) + "°", padL - 7, Y(t) + 4);
+    });
+    c.textAlign = "center";
+    [0, 6, 12, 18, 23].forEach(function (i) {
+      c.fillText(i === 0 ? "现在" : "+" + i + "h",
+        Math.max(20, Math.min(w - 20, X(i))), h - 8);
+    });
+    series.forEach(function (s) {
+      c.beginPath();
+      var pen = false;
+      s.temps.forEach(function (t, i) {
+        if (t === null) { pen = false; return; }
+        if (!pen) { c.moveTo(X(i), Y(t)); pen = true; }
+        else c.lineTo(X(i), Y(t));
+      });
+      c.strokeStyle = s.color; c.lineWidth = 2; c.stroke();
+      // 线端标城市名，图例之外再对一次号（挤不下时靠色点图例）
+      var lastIdx = -1;
+      s.temps.forEach(function (t, i) { if (t !== null) lastIdx = i; });
+      if (lastIdx >= 0) {
+        c.beginPath(); c.arc(X(lastIdx), Y(s.temps[lastIdx]), 3, 0, Math.PI * 2);
+        c.fillStyle = s.color; c.fill();
+      }
+    });
+    c.textAlign = "left";
+  }
+
   Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (tab) {
     tab.addEventListener("click", function () {
       state.tab = tab.dataset.tab;
@@ -1333,16 +1658,18 @@
   });
 
   // ---------- 选中城市 ----------
-  function selectCity(city, rotate) {
+  function selectCity(city, rotate, opts) {
     if (!validCity(city)) return;
     city = canonicalCity(city); // 搜索命中的预置城市归一，收藏/高亮才互通
     state.selected = city;
     needsDraw = true;
     state.lastInteract = Date.now();
-    lsSet(LS_LAST_CITY, slimCity(city)); // 记住上次查看的城市，下次打开直接显示
+    // 记住上次查看的城市；定位的自定义位置不保存（精确坐标不落盘）
+    if (!opts || opts.persist !== false) lsSet(LS_LAST_CITY, slimCity(city));
     if (rotate) rotateTo(city);
     renderCityList();
     renderFavorites();
+    renderCompare(); // 「加入当前城市」入口随选中城市更新
     loadCityDetail(city);
   }
 
@@ -1393,6 +1720,91 @@
     if (!e.target.closest(".search-box")) searchResults.hidden = true;
   });
 
+  // ---------- 状态提示 / 离线 / 定位 / PWA ----------
+  var statusTimer = null;
+  function showStatus(msg, ms) {
+    if (!statusBannerEl) return;
+    statusBannerEl.textContent = msg;
+    statusBannerEl.hidden = false;
+    clearTimeout(statusTimer);
+    if (ms) {
+      statusTimer = setTimeout(function () {
+        if (navigator.onLine) statusBannerEl.hidden = true;
+        else updateOfflineBanner();
+      }, ms);
+    }
+  }
+  function updateOfflineBanner() {
+    if (!statusBannerEl) return;
+    if (navigator.onLine) { statusBannerEl.hidden = true; return; }
+    var cached = state.selected ? getCachedDetail(state.selected) : null;
+    showStatus("📴 当前离线，显示本地缓存" +
+      (cached ? "（" + state.selected.name + "缓存于 " + fmtCacheTime(cached.savedAt) + "）" : "") +
+      "，恢复网络后自动刷新。");
+  }
+  window.addEventListener("offline", updateOfflineBanner);
+  window.addEventListener("online", function () {
+    showStatus("✅ 网络已恢复，正在刷新数据…", 3000);
+    refreshAll();
+  });
+
+  // 自动定位：只在用户主动点击并授权后请求；精确坐标不上传、不保存，
+  // 命中附近预置城市就打开该城市，否则以取整到 2 位小数（约 1 公里）
+  // 的「当前位置」打开详情，地球仪上正常标记。
+  var locateBtn = document.getElementById("locateBtn");
+  if (locateBtn) {
+    locateBtn.addEventListener("click", function () {
+      if (!window.isSecureContext || !navigator.geolocation) {
+        showStatus("当前环境不支持定位（需要 HTTPS 或 localhost），可继续搜索或点选城市。", 5000);
+        return;
+      }
+      locateBtn.disabled = true;
+      locateBtn.textContent = "定位中…";
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        locateBtn.disabled = false;
+        locateBtn.textContent = "📍 定位";
+        var lat = pos.coords.latitude, lon = pos.coords.longitude;
+        var best = null, bestDist = 1e9;
+        CITIES.forEach(function (c) {
+          var dLat = c.lat - lat, dLon = c.lon - lon;
+          var d = Math.sqrt(dLat * dLat + dLon * dLon);
+          if (d < bestDist) { bestDist = d; best = c; }
+        });
+        if (best && bestDist < 0.6) { // 约 60 公里内视为该城市
+          showStatus("📍 已定位到 " + best.name + " 附近。", 3500);
+          selectCity(best, true);
+        } else {
+          showStatus("📍 已定位到当前位置（坐标已取整，不保存精确位置）。", 3500);
+          selectCity({
+            name: "当前位置", en: "",
+            lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100,
+            region: "search", admin: "定位位置"
+          }, true, { persist: false });
+        }
+      }, function (err) {
+        locateBtn.disabled = false;
+        locateBtn.textContent = "📍 定位";
+        var msg = err && err.code === 1 ?
+          "定位权限被拒绝，没关系，搜索或点选城市照常使用。" :
+          err && err.code === 3 ?
+          "定位超时，请稍后再试，或直接搜索城市。" :
+          "定位失败，请检查系统定位开关，或直接搜索城市。";
+        showStatus(msg, 5000);
+      }, { timeout: 10000, maximumAge: 5 * 60 * 1000 });
+    });
+  }
+
+  // PWA：注册 service worker 缓存应用外壳，离线可打开并看本地缓存数据。
+  // file:// 或非安全上下文静默跳过；路径相对当前目录，兼容 GitHub Pages 子路径。
+  if ("serviceWorker" in navigator && window.isSecureContext &&
+      /^https?:$/.test(window.location.protocol)) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("sw.js").catch(function () {
+        /* 注册失败不影响在线使用 */
+      });
+    });
+  }
+
   // ---------- 刷新与初始化 ----------
   var refreshBtn = document.getElementById("refreshBtn");
   function refreshAll() {
@@ -1402,7 +1814,7 @@
     refreshBtn.disabled = true;
     refreshBtn.textContent = "刷新中…";
     // 不清空旧温度：先显示缓存/旧数据，后台刷新成功后覆盖，避免标记闪烁变灰
-    var jobs = [loadMarkerTemps(true)];
+    var jobs = [loadMarkerTemps(true), loadCompare(true)];
     if (state.selected) jobs.push(loadCityDetail(state.selected, true));
     Promise.all(jobs).then(done, done);
     function done() {
@@ -1423,6 +1835,7 @@
         drawHourlyChart(lastDetailRender.fc.hourly || {},
           lastDetailRender.fc.current && lastDetailRender.fc.current.time);
       }
+      drawCompareChart(); // 对比曲线同样按新宽度重绘
     }, 150);
   });
   setInterval(function () {
@@ -1450,5 +1863,7 @@
   renderFavorites();
   loadMarkerTemps(false); // 走 30 分钟缓存新鲜度：缓存新鲜时启动零请求，不撞限流
   selectCity(initialCity, true);
+  loadCompare(false); // 对比数据走同一缓存策略：新鲜零请求，过期限并发刷新
+  updateOfflineBanner();
   requestAnimationFrame(tick);
 })();
