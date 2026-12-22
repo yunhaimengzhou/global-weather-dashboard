@@ -17,6 +17,9 @@ A zero-build, zero-dependency static weather dashboard with a draggable globe an
 - 💾 本地缓存：打开先显示缓存天气再后台刷新，断网 / 接口失败时显示缓存并注明缓存时间
 - 🏷️ 标签疏密优化：按缩放级别分级显示城市名（选中 > 收藏 > 省会/大城市 > 普通地级市），标签自动避让、保持间距，放大看局部不挤成一团；缩放上限 5 倍
 - 🌓 深色 / 浅色主题切换：默认跟随系统，顶栏按钮可轮换「跟随系统 → 浅色 → 深色」，手动选择保存在本机浏览器；页面与地球仪两套配色
+- ⇄ 多城市对比：2–5 个城市同屏对比当前温度、未来 24 小时温度曲线（多线同图）、降水概率、湿度、风速与 AQI；从详情「加入对比」或收藏栏「+对比」添加，选择保存在本机，首次默认带收藏城市
+- 📍 自动定位：点击顶栏「定位」并授权后打开所在城市（或取整后的「当前位置」）；精确坐标不上传、不保存，拒绝定位不影响其他功能
+- 📲 PWA：可安装到桌面 / 主屏幕，离线可打开并查看本地缓存天气（注明缓存时间）；service worker 只缓存应用外壳，天气数据走本地缓存
 - 🔄 每小时自动刷新，也可手动刷新；加载失败有中文提示与重试
 - 📱 手机端上下布局，触摸拖动 / 捏合缩放
 
@@ -67,17 +70,28 @@ Weather data by [Open-Meteo](https://open-meteo.com/), licensed under CC BY 4.0.
 ```
 global-weather-dashboard/
 ├── index.html        # 页面入口
+├── manifest.webmanifest # PWA 清单
+├── sw.js             # service worker（离线外壳缓存）
 ├── css/style.css     # 样式
 ├── js/land.js        # 全球陆地轮廓数据（Natural Earth，公共领域）
 ├── js/china-cities.js # 中国地级行政区目录（375 个）
 ├── js/cities.js      # 全球主要城市列表
-├── js/app.js         # 地球仪渲染、数据请求、详情渲染
-├── assets/           # 截图等静态资源
+├── js/app.js         # 地球仪渲染、数据层、详情/对比渲染、定位
+├── assets/           # 图标、截图等静态资源
+├── tests/            # 回归测试（零依赖检查 + 可选真浏览器测试）
 ├── README.md
 ├── CONTRIBUTING.md
 ├── CHANGELOG.md
 └── LICENSE
 ```
+
+## 测试 Tests
+
+```bash
+node tests/run.mjs   # 零依赖：语法、城市数据、关键修复守卫、PWA 结构、安全自查
+```
+
+真浏览器行为测试（可选，需 puppeteer-core + Chrome）见 [tests/README.md](tests/README.md)。
 
 ## 路线图 Roadmap
 
@@ -86,6 +100,10 @@ global-weather-dashboard/
 - [ ] 卫星底图（纹理体积与逐像素映射性能待评估，暂缓）
 - [x] 收藏城市与本地缓存（v0.4.0）
 - [x] 深色 / 浅色主题切换（默认跟随系统，v0.5.0）
+- [x] 多城市对比（2–5 城）、自动定位、PWA 离线（v0.6.0）
+- [ ] 核心模块拆分（原生 ES 模块、保持零构建，v0.7.0 之前）
+- [ ] 全球气象热力图层 + 动态时间轴（v0.7.0）
+- [ ] 动态风场、降水动画、历史天气查询（v0.8.0）
 
 ## 许可证 License
 

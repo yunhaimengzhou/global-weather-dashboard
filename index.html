@@ -6,6 +6,11 @@
 <title>全球天气动态 · Global Weather Dashboard</title>
 <meta name="description" content="可拖动旋转的地球仪 + 全球城市天气详情，数据来自免费免密钥的 Open-Meteo API。">
 <meta name="theme-color" id="themeColor" content="#0b1526">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="天气动态">
 <script>
 // 主题预置：在样式加载前定好深/浅色，避免打开时闪一下错色。
 // 默认跟随系统，用户在顶栏手动选过则以本机保存的偏好为准。
@@ -28,9 +33,11 @@
     <input id="searchInput" type="text" placeholder="搜索任意城市（中英文均可，如：南京 / Tokyo）" autocomplete="off">
     <div id="searchResults" class="search-results" hidden></div>
   </div>
+  <button id="locateBtn" type="button" title="定位到我所在的位置（点击后才会请求定位权限）">📍 定位</button>
   <button id="themeBtn" type="button" title="切换深色 / 浅色主题（点击轮换：跟随系统 → 浅色 → 深色）">🌓 跟随系统</button>
   <button id="refreshBtn" type="button" title="立即刷新数据">⟳ 刷新</button>
 </header>
+<div id="statusBanner" class="status-banner" hidden></div>
 
 <main class="layout">
   <!-- 左侧：地球仪 + 城市列表 -->
@@ -62,18 +69,20 @@
     </div>
   </section>
 
-  <!-- 右侧：城市详情 -->
+  <!-- 右侧：城市详情 + 多城市对比 -->
   <section class="right">
     <div id="detail" class="detail">
       <p class="placeholder">正在加载天气数据…</p>
     </div>
+    <div id="comparePanel" class="detail compare-panel"></div>
   </section>
 </main>
 
 <footer class="footer">
   数据来源：<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（免费、免密钥） ·
   陆地轮廓：<a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>（公共领域） ·
-  每小时自动刷新 · 收藏、主题偏好与天气缓存保存在本机浏览器（localStorage），断网时显示缓存 ·
+  每小时自动刷新 · 收藏、对比选择、主题偏好与天气缓存保存在本机浏览器（localStorage），断网时显示缓存 ·
+  定位仅在你点击「定位」并授权后使用，精确坐标不上传、不保存（只打开最近城市或取整后的位置） ·
   城市目录来源见 README · 本页面为开源项目，MIT 许可证
 </footer>
 
