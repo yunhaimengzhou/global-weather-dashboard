@@ -73,6 +73,90 @@
       " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
 
+  // ---------- 主题（深色 / 浅色，默认跟随系统，手动选择后本机持久化） ----------
+  var LS_THEME = "gwd:theme:v1";
+  var themeMode = lsGet(LS_THEME, "auto");
+  if (themeMode !== "light" && themeMode !== "dark") themeMode = "auto";
+  var themeMedia = window.matchMedia ?
+    window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function resolvedTheme() {
+    return (themeMode === "dark" ||
+      (themeMode === "auto" && themeMedia && themeMedia.matches)) ? "dark" : "light";
+  }
+  var currentTheme = resolvedTheme();
+  // 地球仪与 24 小时曲线的两套配色（CSS 变量管页面，Canvas 颜色在这里）
+  var PALETTES = {
+    dark: {
+      ocean: ["#2e6fb8", "#1d4e86", "#0e2c52"], rim: "rgba(140,190,255,.55)",
+      land: ["#5da271", "#3d7a52", "#26543c"], graticule: "rgba(180,215,255,.22)",
+      night: ["rgba(2,8,24,.55)", "rgba(2,8,24,.12)", "rgba(2,8,24,0)"],
+      coast: "rgba(205,242,214,.8)",
+      markerStroke: "rgba(10,20,40,.65)", selStroke: "#ffffff",
+      favStroke: "rgba(255,209,102,.95)",
+      labelBg: "rgba(8,18,36,.62)", labelBorder: "rgba(190,215,245,.28)",
+      labelText: "#eef5ff",
+      selLabelBg: "rgba(255,255,255,.94)", selLabelBorder: "rgba(255,255,255,.9)",
+      selLabelText: "#10233f",
+      chartGrid: "rgba(147,167,196,.25)", chartAxis: "#93a7c4",
+      chartArea: "rgba(77,163,255,.18)", chartLine: "#4da3ff",
+      chartLabel: "#e8f0fb", unknownTemp: "#9db4d4"
+    },
+    light: {
+      ocean: ["#8fc1ec", "#5593d6", "#3370b4"], rim: "rgba(51,112,180,.65)",
+      land: ["#93d3a2", "#5da271", "#3d7a52"], graticule: "rgba(255,255,255,.38)",
+      night: ["rgba(10,30,70,.38)", "rgba(10,30,70,.08)", "rgba(10,30,70,0)"],
+      coast: "rgba(27,77,48,.55)",
+      markerStroke: "rgba(255,255,255,.9)", selStroke: "#10233f",
+      favStroke: "rgba(192,127,2,.95)",
+      labelBg: "rgba(255,255,255,.85)", labelBorder: "rgba(70,100,140,.38)",
+      labelText: "#16263d",
+      selLabelBg: "rgba(16,35,63,.94)", selLabelBorder: "rgba(16,35,63,.9)",
+      selLabelText: "#ffffff",
+      chartGrid: "rgba(84,105,127,.25)", chartAxis: "#54697f",
+      chartArea: "rgba(28,109,208,.16)", chartLine: "#1c6dd0",
+      chartLabel: "#16263d", unknownTemp: "#7e97b3"
+    }
+  };
+  function palette() { return PALETTES[currentTheme]; }
+  var lastDetailRender = null; // 最近一次详情渲染参数，切换主题时按新配色重画曲线
+  var themeBtn = document.getElementById("themeBtn");
+  function applyTheme(redrawDetail) {
+    currentTheme = resolvedTheme();
+    document.documentElement.setAttribute("data-theme", currentTheme);
+    document.documentElement.setAttribute("data-theme-mode", themeMode);
+    var meta = document.getElementById("themeColor");
+    if (meta) meta.setAttribute("content", currentTheme === "dark" ? "#0b1526" : "#e9eff7");
+    if (themeBtn) {
+      themeBtn.textContent = themeMode === "auto" ? "🌓 跟随系统" :
+        themeMode === "light" ? "☀️ 浅色" : "🌙 深色";
+      themeBtn.setAttribute("aria-label",
+        "当前主题：" + (themeMode === "auto" ? "跟随系统（" +
+          (currentTheme === "dark" ? "深色" : "浅色") + "）" :
+          themeMode === "light" ? "浅色" : "深色") + "，点击切换");
+    }
+    if (redrawDetail && lastDetailRender) {
+      renderDetail(lastDetailRender.city, lastDetailRender.fc, lastDetailRender.aq,
+        lastDetailRender.notice, lastDetailRender.showRetry);
+    }
+  }
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      // 轮换：跟随系统 → 浅色 → 深色 → 跟随系统，随时能回到跟随系统
+      themeMode = themeMode === "auto" ? "light" :
+        themeMode === "light" ? "dark" : "auto";
+      lsSet(LS_THEME, themeMode);
+      applyTheme(true);
+    });
+  }
+  if (themeMedia) {
+    var onSystemThemeChange = function () {
+      if (themeMode === "auto") applyTheme(true); // 手动选过则不跟随系统变化
+    };
+    if (themeMedia.addEventListener) themeMedia.addEventListener("change", onSystemThemeChange);
+    else if (themeMedia.addListener) themeMedia.addListener(onSystemThemeChange);
+  }
+  applyTheme(false);
+
   // 收藏城市（去重、校验、限量，损坏条目自动丢弃）
   var favorites = (function () {
     var raw = lsGet(LS_FAVORITES, []);
@@ -156,6 +240,14 @@
     });
   })();
   function saveTempsCache() {
+    // 只保留最近 500 条：搜索过的城市温度会一直累积，不裁剪会慢慢撑大缓存
+    var keys = Object.keys(state.temps);
+    if (keys.length > 500) {
+      keys.sort(function (a, b) { return (state.tempsAt[a] || 0) - (state.tempsAt[b] || 0); });
+      keys.slice(0, keys.length - 500).forEach(function (k) {
+        delete state.temps[k]; delete state.tempsAt[k];
+      });
+    }
     lsSet(LS_TEMPS_CACHE, { temps: state.temps, at: state.tempsAt });
   }
 
@@ -213,7 +305,7 @@
   }
   // 温度 -> 标记颜色（冷蓝到热红）
   function tempColor(t) {
-    if (t === null || t === undefined || isNaN(t)) return "#9db4d4";
+    if (t === null || t === undefined || isNaN(t)) return palette().unknownTemp;
     var stops = [
       [-25, [59, 111, 224]], [-5, [57, 194, 215]], [10, [63, 214, 143]],
       [22, [255, 209, 102]], [32, [255, 123, 84]], [42, [229, 72, 77]]
@@ -310,6 +402,8 @@
   function loadCityDetail(city, force) {
     var key = cityKey(city);
     var seq = ++detailSeq;
+    // 换了城市就清掉旧详情的主题重画记录，避免切换主题时把上一个城市画回来
+    if (lastDetailRender && cityKey(lastDetailRender.city) !== key) lastDetailRender = null;
     var cached = getCachedDetail(city);
     if (cached) {
       renderDetail(city, cached.fc, cached.aq,
@@ -371,6 +465,7 @@
 
   // ---------- 详情渲染 ----------
   function renderDetail(city, fc, aq, notice, showRetry) {
+    lastDetailRender = { city: city, fc: fc, aq: aq, notice: notice, showRetry: showRetry };
     var cur = (fc && fc.current) || {};
     var daily = (fc && fc.daily) || {};
     var hourly = (fc && fc.hourly) || {};
@@ -489,7 +584,7 @@
     function Y(t) { return padT + (h - padT - padB) * (1 - (t - min) / (max - min)); }
 
     // 网格线与纵轴刻度
-    c.strokeStyle = "rgba(147,167,196,.25)"; c.fillStyle = "#93a7c4";
+    c.strokeStyle = palette().chartGrid; c.fillStyle = palette().chartAxis;
     c.font = "11px sans-serif"; c.lineWidth = 1;
     [min, (min + max) / 2, max].forEach(function (t) {
       c.beginPath(); c.moveTo(padL, Y(t)); c.lineTo(w - padR, Y(t)); c.stroke();
@@ -499,19 +594,19 @@
     c.beginPath();
     temps.forEach(function (t, i) { i === 0 ? c.moveTo(X(i), Y(t)) : c.lineTo(X(i), Y(t)); });
     c.lineTo(X(temps.length - 1), h - padB); c.lineTo(X(0), h - padB); c.closePath();
-    c.fillStyle = "rgba(77,163,255,.18)"; c.fill();
+    c.fillStyle = palette().chartArea; c.fill();
     // 折线
     c.beginPath();
     temps.forEach(function (t, i) { i === 0 ? c.moveTo(X(i), Y(t)) : c.lineTo(X(i), Y(t)); });
-    c.strokeStyle = "#4da3ff"; c.lineWidth = 2; c.stroke();
+    c.strokeStyle = palette().chartLine; c.lineWidth = 2; c.stroke();
     // 数据点与标签（每 3 小时标一次）
     temps.forEach(function (t, i) {
       if (i % 3 !== 0) return;
       c.beginPath(); c.arc(X(i), Y(t), 3, 0, Math.PI * 2);
       c.fillStyle = tempColor(t); c.fill();
-      c.fillStyle = "#e8f0fb"; c.textAlign = "center";
+      c.fillStyle = palette().chartLabel; c.textAlign = "center";
       c.fillText(Math.round(t) + "°", X(i), Y(t) - 8);
-      c.fillStyle = "#93a7c4";
+      c.fillStyle = palette().chartAxis;
       c.fillText(times[i].slice(11, 16), X(i), h - 8);
       c.textAlign = "left";
     });
@@ -676,9 +771,9 @@
       if (started || exitInfo !== null) fill.closePath();
     });
     var landGrad = ctx.createRadialGradient(sun[0], sun[1], radius * 0.1, cx, cy, radius * 1.25);
-    landGrad.addColorStop(0, "#5da271");
-    landGrad.addColorStop(0.55, "#3d7a52");
-    landGrad.addColorStop(1, "#26543c");
+    landGrad.addColorStop(0, palette().land[0]);
+    landGrad.addColorStop(0.55, palette().land[1]);
+    landGrad.addColorStop(1, palette().land[2]);
     ctx.fillStyle = landGrad;
     ctx.fill(fill, "evenodd");
     return coast;
@@ -719,12 +814,12 @@
     // 海洋底色 + 昼夜渐变
     var sun = project(sunVec(new Date()), cx, cy, radius);
     var grad = ctx.createRadialGradient(sun[0], sun[1], radius * 0.1, cx, cy, radius * 1.25);
-    grad.addColorStop(0, "#2e6fb8");
-    grad.addColorStop(0.55, "#1d4e86");
-    grad.addColorStop(1, "#0e2c52");
+    grad.addColorStop(0, palette().ocean[0]);
+    grad.addColorStop(0.55, palette().ocean[1]);
+    grad.addColorStop(1, palette().ocean[2]);
     ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fillStyle = grad; ctx.fill();
-    ctx.strokeStyle = "rgba(140,190,255,.55)"; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = palette().rim; ctx.lineWidth = 1.5; ctx.stroke();
 
     // 陆地轮廓底图（Natural Earth），再叠经纬网
     ctx.save();
@@ -732,7 +827,7 @@
     var coastPath = drawLand(cx, cy, radius, sun);
 
     // 经纬网（每 20 度一条）
-    ctx.strokeStyle = "rgba(180,215,255,.22)"; ctx.lineWidth = 1;
+    ctx.strokeStyle = palette().graticule; ctx.lineWidth = 1;
     var lat, lon, p, started;
     for (lon = -180; lon < 180; lon += 20) {
       ctx.beginPath(); started = false;
@@ -756,14 +851,14 @@
     var night = ctx.createRadialGradient(
       cx - (sun[0] - cx) * 1.4, cy - (sun[1] - cy) * 1.4, radius * 0.2,
       cx, cy, radius * 1.3);
-    night.addColorStop(0, "rgba(2,8,24,.55)");
-    night.addColorStop(0.6, "rgba(2,8,24,.12)");
-    night.addColorStop(1, "rgba(2,8,24,0)");
+    night.addColorStop(0, palette().night[0]);
+    night.addColorStop(0.6, palette().night[1]);
+    night.addColorStop(1, palette().night[2]);
     ctx.fillStyle = night;
     ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
     // 海岸线描边（压暗之后画，夜晚侧也看得清轮廓）
     if (coastPath) {
-      ctx.strokeStyle = "rgba(205,242,214,.8)"; ctx.lineWidth = 1;
+      ctx.strokeStyle = palette().coast; ctx.lineWidth = 1;
       ctx.stroke(coastPath);
     }
     ctx.restore();
@@ -792,8 +887,8 @@
           (isMajor || isFav ? 3.1 : 2.3) * Math.sqrt(zoom));
       ctx.beginPath(); ctx.arc(pt[0], pt[1], r, 0, Math.PI * 2);
       ctx.fillStyle = tempColor(t); ctx.fill();
-      ctx.strokeStyle = isSel ? "#ffffff" :
-        (isFav ? "rgba(255,209,102,.95)" : "rgba(10,20,40,.65)");
+      ctx.strokeStyle = isSel ? palette().selStroke :
+        (isFav ? palette().favStroke : palette().markerStroke);
       ctx.lineWidth = isSel ? 2.5 : (isFav ? 1.6 : 1); ctx.stroke();
       markerScreen.push({ city: city, x: pt[0], y: pt[1], r: Math.max(r, 10) });
 
@@ -859,11 +954,11 @@
       ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(boxX, boxY, boxW, boxH, 5);
       else ctx.rect(boxX, boxY, boxW, boxH);
-      ctx.fillStyle = cand.isSel ? "rgba(255,255,255,.94)" : "rgba(8,18,36,.62)";
+      ctx.fillStyle = cand.isSel ? palette().selLabelBg : palette().labelBg;
       ctx.fill();
-      ctx.strokeStyle = cand.isSel ? "rgba(255,255,255,.9)" : "rgba(190,215,245,.28)";
+      ctx.strokeStyle = cand.isSel ? palette().selLabelBorder : palette().labelBorder;
       ctx.lineWidth = 1; ctx.stroke();
-      ctx.fillStyle = cand.isSel ? "#10233f" : "#eef5ff";
+      ctx.fillStyle = cand.isSel ? palette().selLabelText : palette().labelText;
       ctx.fillText(text, boxX + boxW / 2, boxY + boxH / 2 + 0.5);
     }
     ctx.textAlign = "left";
@@ -974,6 +1069,7 @@
       }).join("");
   }
   function renderCityList() {
+    var scrollTop = cityListEl.scrollTop; // 温度分批到达/收藏切换会重渲染，不能把列表滚动位置打回顶部
     var list = visibleCities();
     state.currentList = list;
     cityCountEl.textContent = "共 " + list.length + " 个城市";
@@ -993,6 +1089,7 @@
         '" aria-label="' + (fav ? "取消收藏" : "收藏") + esc(c.name) + '">' +
         (fav ? "★" : "☆") + "</button></div>";
     }).join("");
+    cityListEl.scrollTop = scrollTop;
   }
   // 事件委托：列表频繁重渲染（温度分批到达）时不用反复绑监听
   cityListEl.addEventListener("click", function (e) {
