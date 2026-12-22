@@ -5,6 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>全球天气动态 · Global Weather Dashboard</title>
 <meta name="description" content="可拖动旋转的地球仪 + 全球城市天气详情，数据来自免费免密钥的 Open-Meteo API。">
+<meta name="theme-color" id="themeColor" content="#0b1526">
+<script>
+// 主题预置：在样式加载前定好深/浅色，避免打开时闪一下错色。
+// 默认跟随系统，用户在顶栏手动选过则以本机保存的偏好为准。
+(function () {
+  var mode = "auto";
+  try { mode = JSON.parse(window.localStorage.getItem("gwd:theme:v1")) || "auto"; } catch (e) {}
+  if (mode !== "light" && mode !== "dark") mode = "auto";
+  var dark = mode === "dark" || (mode === "auto" && window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  document.documentElement.setAttribute("data-theme-mode", mode);
+})();
+</script>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -14,6 +28,7 @@
     <input id="searchInput" type="text" placeholder="搜索任意城市（中英文均可，如：南京 / Tokyo）" autocomplete="off">
     <div id="searchResults" class="search-results" hidden></div>
   </div>
+  <button id="themeBtn" type="button" title="切换深色 / 浅色主题（点击轮换：跟随系统 → 浅色 → 深色）">🌓 跟随系统</button>
   <button id="refreshBtn" type="button" title="立即刷新数据">⟳ 刷新</button>
 </header>
 
@@ -58,7 +73,7 @@
 <footer class="footer">
   数据来源：<a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（免费、免密钥） ·
   陆地轮廓：<a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>（公共领域） ·
-  每小时自动刷新 · 收藏与天气缓存保存在本机浏览器（localStorage），断网时显示缓存 ·
+  每小时自动刷新 · 收藏、主题偏好与天气缓存保存在本机浏览器（localStorage），断网时显示缓存 ·
   城市目录来源见 README · 本页面为开源项目，MIT 许可证
 </footer>
 
