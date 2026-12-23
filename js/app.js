@@ -68,9 +68,15 @@
       c.lat >= -90 && c.lat <= 90 && c.lon >= -180 && c.lon <= 180;
   }
   function slimCity(c) {
-    return { name: c.name, en: c.en || "", lat: c.lat, lon: c.lon,
+    var out = { name: c.name, en: c.en || "", lat: c.lat, lon: c.lon,
       region: c.region || "search", admin: c.admin || "" };
+    if (c.ephemeral) out.ephemeral = true; // 定位「当前位置」：仅内存，禁止落盘
+    return out;
   }
+  // 临时定位位置（取整约 1 公里）只活在本次会话内存：不写详情/温度缓存、
+  // 上次城市、收藏与对比持久化，刷新即消失。
+  function isEphemeral(city) { return !!city && city.ephemeral === true; }
+  var ephemeralTempKeys = {}; // "lat,lon" -> true，温度缓存落盘时过滤这些键
   function cityKey(c) {
     return c.name + "|" + Number(c.lat).toFixed(3) + "," + Number(c.lon).toFixed(3);
   }
@@ -78,7 +84,7 @@
   // 本地表常有小偏差，不归一会导致收藏状态不互通、球面高亮丢失。
   // 判定：同名（中文名或英文名）且坐标相差 <1°，或坐标几乎重合（<0.05°）。
   function canonicalCity(city) {
-    if (!validCity(city)) return city;
+    if (!validCity(city) || isEphemeral(city)) return city;
     var best = null, bestDist = 1e9;
     for (var i = 0; i < CITIES.length; i++) {
       var c = CITIES[i];
@@ -164,7 +170,7 @@
     }
     if (redrawDetail && lastDetailRender) {
       renderDetail(lastDetailRender.city, lastDetailRender.fc, lastDetailRender.aq,
-        lastDetailRender.notice, lastDetailRender.showRetry);
+        lastDetailRender.notice, lastDetailRender.showRetry, lastDetailRender.aqMeta);
     }
     if (redrawDetail) renderCompare(); // 对比曲线/色点随主题配色重画
   }
@@ -192,7 +198,7 @@
     if (!Array.isArray(raw)) return [];
     var seen = {}, out = [];
     raw.forEach(function (c) {
-      if (!validCity(c)) return;
+      if (!validCity(c) || c.ephemeral || c.name === "当前位置") return;
       c = canonicalCity(slimCity(c)); // 旧存档里搜索收藏的预置城市也归一
       if (!seen[cityKey(c)] && out.length < 50) {
         seen[cityKey(c)] = true; out.push(slimCity(c));
@@ -214,8 +220,11 @@
     } else {
       if (favorites.length >= 50) favorites.shift(); // 满 50 个时挤掉最早收藏
       favorites.push(slimCity(city));
+      if (isEphemeral(city)) {
+        showStatus("「当前位置」仅本次会话保留在收藏中，刷新后自动移出。", 3500);
+      }
     }
-    lsSet(LS_FAVORITES, favorites);
+    lsSet(LS_FAVORITES, favorites.filter(function (c) { return !isEphemeral(c); }));
     needsDraw = true; // 收藏金色标记/标签要立刻反映到地球仪
     renderFavorites();
     renderCityList();
@@ -236,7 +245,8 @@
     var list = Array.isArray(raw) ? raw : favorites.slice(0, 3);
     var seen = {}, out = [];
     list.forEach(function (c) {
-      if (!validCity(c) || out.length >= COMPARE_MAX) return;
+      if (!validCity(c) || c.ephemeral || c.name === "当前位置" ||
+          out.length >= COMPARE_MAX) return;
       c = canonicalCity(slimCity(c));
       if (!seen[cityKey(c)]) { seen[cityKey(c)] = true; out.push(slimCity(c)); }
     });
@@ -248,12 +258,71 @@
   // 城市详情缓存：打开先显示缓存再后台刷新，断网时显示缓存并注明时间
   var detailCache = (function () {
     var raw = lsGet(LS_DETAIL_CACHE, {});
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    var cache = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    // 清理旧版本可能落盘的定位「当前位置」缓存（近似坐标不该持久化）
+    var purged = false;
+    Object.keys(cache).forEach(function (k) {
+      if (k.indexOf("当前位置|") === 0) { delete cache[k]; purged = true; }
+    });
+    if (purged) lsSet(LS_DETAIL_CACHE, cache);
+    return cache;
   })();
   function getCachedDetail(city) {
+    if (isEphemeral(city)) return null; // 临时定位位置不读不写详情缓存
     var entry = detailCache[cityKey(city)];
     if (!entry || !entry.fc || !entry.fc.current || !isNum(entry.savedAt)) return null;
     return entry;
+  }
+  // AQI 独立新鲜度：空气质量接口失败回退旧值时必须标注数据时间，
+  // 不能把前一天的 AQI 当成当前值无声显示。旧缓存没有 aqSavedAt
+  // 时保守视为时间未知、可能已过期。
+  function aqMetaFor(aq, aqSavedAt, fetchFailed) {
+    if (!aq || !aq.current) return { aqSavedAt: null, aqStale: false };
+    var stale = !!fetchFailed || !isNum(aqSavedAt) ||
+      Date.now() - aqSavedAt > TEMP_FRESH_MS;
+    return { aqSavedAt: isNum(aqSavedAt) ? aqSavedAt : null, aqStale: stale };
+  }
+  function aqStaleNote(meta) {
+    if (!meta || !meta.aqStale) return "";
+    return isNum(meta.aqSavedAt) ?
+      "AQI 数据于 " + fmtCacheTime(meta.aqSavedAt).slice(5) + "，可能已过期" :
+      "AQI 数据时间未知，可能已过期";
+  }
+  // 24 小时槽位对齐：固定以当前整点起 24 个时间槽，缺失的小时留空断线，
+  // 不借用第 25 个时间点补位（否则横轴时间间距失真）。时间字符串是
+  // 城市当地时间，按 UTC 组件解析只为做小时差，不涉及时区换算。
+  function parseHourEpoch(str) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})/.exec(String(str || ""));
+    if (!m) return null;
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4]) / 3600000;
+  }
+  function hourlySlots(hourly, currentTime) {
+    var slots = [];
+    for (var k = 0; k < 24; k++) slots.push({ label: "", temp: null, precip: null });
+    if (!hourly || !Array.isArray(hourly.time)) return slots;
+    var start = parseHourEpoch(currentTime);
+    if (start === null && hourly.time.length) start = parseHourEpoch(hourly.time[0]);
+    if (start === null) return slots;
+    var byHour = {};
+    hourly.time.forEach(function (t, i) {
+      var e = parseHourEpoch(t);
+      if (e !== null && byHour[e] === undefined) byHour[e] = i;
+    });
+    for (var s = 0; s < 24; s++) {
+      var d = new Date((start + s) * 3600000);
+      var hh = d.getUTCHours();
+      slots[s].label = (hh < 10 ? "0" : "") + hh + ":00";
+      var idx = byHour[start + s];
+      if (idx === undefined) continue; // 缺失小时：槽位留空，曲线断线
+      if (Array.isArray(hourly.temperature_2m) && isNum(hourly.temperature_2m[idx])) {
+        slots[s].temp = hourly.temperature_2m[idx];
+      }
+      if (Array.isArray(hourly.precipitation_probability) &&
+          isNum(hourly.precipitation_probability[idx])) {
+        slots[s].precip = hourly.precipitation_probability[idx];
+      }
+    }
+    return slots;
   }
   // 详情缓存只留渲染需要的部分：hourly 原始数据是 10 天 × 24 小时，
   // 曲线只画从当前整点起 24 小时，裁剪后缓存体积降一个数量级。
@@ -262,13 +331,22 @@
       var copy = JSON.parse(JSON.stringify(fc));
       var hourly = copy.hourly;
       if (hourly && Array.isArray(hourly.time)) {
-        var hourKey = copy.current && copy.current.time ?
-          String(copy.current.time).slice(0, 13) + ":00" : null;
-        var idx = hourKey ? hourly.time.indexOf(hourKey) : -1;
-        if (idx < 0) idx = 0;
-        Object.keys(hourly).forEach(function (k) {
-          if (Array.isArray(hourly[k])) hourly[k] = hourly[k].slice(idx, idx + 24);
-        });
+        // 只保留当前整点起 24 小时槽位内的数据：缺失小时不拿第 25 点补位，
+        // 缓存里的时间与槽位对齐，曲线断线位置才真实
+        var start = parseHourEpoch(copy.current && copy.current.time);
+        if (start === null && hourly.time.length) start = parseHourEpoch(hourly.time[0]);
+        if (start !== null) {
+          var keep = [];
+          hourly.time.forEach(function (t, i) {
+            var e = parseHourEpoch(t);
+            if (e !== null && e >= start && e < start + 24) keep.push(i);
+          });
+          Object.keys(hourly).forEach(function (k) {
+            if (Array.isArray(hourly[k])) {
+              hourly[k] = keep.map(function (i) { return hourly[k][i]; });
+            }
+          });
+        }
       }
       return copy;
     } catch (e) { return fc; }
@@ -279,13 +357,15 @@
   var dataSeq = 0;
   function nextDataSeq() { return ++dataSeq; }
   var detailCacheVer = {}; // cityKey -> 已写入缓存的请求序号
-  function saveCachedDetail(city, fc, aq, reqSeq, fetchedAt) {
+  function saveCachedDetail(city, fc, aq, reqSeq, fetchedAt, aqSavedAt) {
+    if (isEphemeral(city)) return; // 临时定位位置不落盘
     var key = cityKey(city);
     if (isNum(reqSeq) && detailCacheVer[key] > reqSeq) return; // 旧响应不覆写新缓存
     if (isNum(reqSeq)) detailCacheVer[key] = reqSeq;
     detailCache[key] = {
       savedAt: isNum(fetchedAt) ? fetchedAt : Date.now(),
-      fc: slimDetailForCache(fc), aq: aq || null
+      fc: slimDetailForCache(fc), aq: aq || null,
+      aqSavedAt: aq && isNum(aqSavedAt) ? aqSavedAt : null
     };
     var keys = Object.keys(detailCache);
     if (keys.length > DETAIL_CACHE_MAX) {
@@ -328,7 +408,13 @@
         delete state.temps[k]; delete state.tempsAt[k]; delete state.tempsVer[k];
       });
     }
-    lsSet(LS_TEMPS_CACHE, { temps: state.temps, at: state.tempsAt });
+    // 临时定位位置的温度只在内存，落盘时过滤掉其近似坐标键
+    var tempsOut = {}, atOut = {};
+    Object.keys(state.temps).forEach(function (k) {
+      if (ephemeralTempKeys[k]) return;
+      tempsOut[k] = state.temps[k]; atOut[k] = state.tempsAt[k];
+    });
+    lsSet(LS_TEMPS_CACHE, { temps: tempsOut, at: atOut });
   }
 
   // ---------- 工具函数 ----------
@@ -439,6 +525,7 @@
     var seen = {}, pool = [];
     visibleCities().concat(favorites)
       .concat(state.selected ? [state.selected] : []).forEach(function (c) {
+      if (isEphemeral(c)) return; // 定位位置不进批量温度与温度缓存
       var k = c.lat + "," + c.lon;
       if (!seen[k]) { seen[k] = true; pool.push(c); }
     });
@@ -488,66 +575,97 @@
     return chain;
   }
   // ---------- 气象数据层（详情与对比共用；v0.7 图层/时间轴也走这里） ----------
-  // 统一入口 fetchCityWeather(city, forceNew) -> Promise<{fc, aq, fromCache, savedAt, error?}>
+  // 统一入口 fetchCityWeather(city, forceNew, cycleId) -> Promise<{fc, aq, fromCache, savedAt, aqSavedAt, aqStale, seq, error?}>
   // 约定（为 v0.7 热力图/时间轴预留，届时在此层扩展批量图层数据接口）：
   // - 配额：缓存新鲜（30 分钟）直接返回不发请求；同城并发共享一个请求；
   //   批量场景由调用方限并发（如对比限 2），图层数据应走多坐标批量接口而非逐城请求。
   // - 缓存：详情缓存与版本守卫（旧请求不覆写新数据）都在此层，调用方不直接写缓存。
   // - 移动端：返回数据已裁剪（hourly 只保留需要的字段），渲染层按需取 24 小时窗口。
-  var detailInFlight = {}; // cityKey -> Promise，同一城市并发请求只发一次、共享结果
-  function fetchCityWeather(city, forceNew) {
+  var detailInFlight = {}; // cityKey -> {promise, force}，同城并发共享一个请求
+  var cycleResults = {};   // cityKey -> {cycle, promise}，同一刷新周期内共享结果
+  function fetchCityWeather(city, forceNew, cycleId) {
     var key = cityKey(city);
     var cached = getCachedDetail(city);
     if (cached && !forceNew && Date.now() - cached.savedAt < TEMP_FRESH_MS) {
+      var meta0 = aqMetaFor(cached.aq, cached.aqSavedAt, false);
       return Promise.resolve({ fc: cached.fc, aq: cached.aq,
-        fromCache: true, savedAt: cached.savedAt });
+        fromCache: true, savedAt: cached.savedAt,
+        aqSavedAt: meta0.aqSavedAt, aqStale: meta0.aqStale,
+        seq: detailCacheVer[key] || 0 });
     }
-    var request = detailInFlight[key];
-    if (!request || forceNew) {
-      var fetchedAt = Date.now();
-      var reqSeq = nextDataSeq();
-      var forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + city.lat +
-        "&longitude=" + city.lon +
-        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m" +
-        // hourly 只取曲线与对比需要的温度、降水概率，未用字段不请求（省流量与缓存体积）
-        "&hourly=temperature_2m,precipitation_probability" +
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
-        "&timezone=auto&forecast_days=10";
-      var aqUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + city.lat +
-        "&longitude=" + city.lon + "&current=us_aqi,pm2_5";
-      var aqPromise = fetchJSON(aqUrl).catch(function () { return null; });
-      request = Promise.all([fetchJSON(forecastUrl), aqPromise]).then(function (res) {
-        if (!res[0] || !res[0].current) throw new Error("数据为空");
-        // 空气质量接口失败时保留旧缓存的 AQI，不覆写成 null
-        if (!res[1] && cached && cached.aq) res[1] = cached.aq;
-        saveCachedDetail(city, res[0], res[1], reqSeq, fetchedAt);
-        // 详情温度同步回标记/列表缓存（旧请求晚返回不覆写更新的温度）
-        if (isNum(res[0].current.temperature_2m)) {
-          var tk = city.lat + "," + city.lon;
-          if (!(state.tempsVer[tk] > reqSeq)) {
-            state.tempsVer[tk] = reqSeq;
-            state.temps[tk] = res[0].current.temperature_2m;
-            state.tempsAt[tk] = fetchedAt;
-            saveTempsCache();
-            renderCityList();
-            renderFavorites();
-          }
-        }
-        return { fc: res[0], aq: res[1], fromCache: false, savedAt: fetchedAt };
-      }).catch(function (err) {
-        // 有缓存时降级返回缓存并带上错误，调用方决定提示方式；无缓存才抛错
-        if (cached) {
-          return { fc: cached.fc, aq: cached.aq, fromCache: true,
-            savedAt: cached.savedAt, error: err };
-        }
-        throw err;
-      });
-      detailInFlight[key] = request;
-      var clearInFlight = function () {
-        if (detailInFlight[key] === request) delete detailInFlight[key];
-      };
-      request.then(clearInFlight, clearInFlight);
+    // 同一次刷新（cycleId 相同）同一城市只发一次请求：详情与对比共享
+    // 同一份结果，哪怕对比限并发排队时详情请求已经先完成
+    if (cycleId && cycleResults[key] && cycleResults[key].cycle === cycleId) {
+      return cycleResults[key].promise;
     }
+    var existing = detailInFlight[key];
+    // 已有强制刷新在飞时，后来的强制刷新（同城同时是选中城市与对比城市
+    // 点刷新）共享它，不再各发一次导致详情与对比表数据不一致；
+    // 已有的是普通请求、后来要求强制刷新时才另发（用户明确要最新数据）
+    if (existing && (!forceNew || existing.force)) {
+      if (cycleId) cycleResults[key] = { cycle: cycleId, promise: existing.promise };
+      return existing.promise;
+    }
+    var fetchedAt = Date.now();
+    var reqSeq = nextDataSeq();
+    var forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + city.lat +
+      "&longitude=" + city.lon +
+      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m" +
+      // hourly 只取曲线与对比需要的温度、降水概率，未用字段不请求（省流量与缓存体积）
+      "&hourly=temperature_2m,precipitation_probability" +
+      "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
+      "&timezone=auto&forecast_days=10";
+    var aqUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + city.lat +
+      "&longitude=" + city.lon + "&current=us_aqi,pm2_5";
+    var aqFailed = false;
+    var aqPromise = fetchJSON(aqUrl).catch(function () { aqFailed = true; return null; });
+    var request = Promise.all([fetchJSON(forecastUrl), aqPromise]).then(function (res) {
+      if (!res[0] || !res[0].current) throw new Error("数据为空");
+      // 空气质量接口失败时保留旧缓存的 AQI 不覆写成 null，但要带上
+      // 它的原始数据时间并标过期，界面注明，不能无声当当前值显示
+      var aqSavedAt = null;
+      if (res[1]) aqSavedAt = fetchedAt;
+      else if (cached && cached.aq) {
+        res[1] = cached.aq;
+        aqSavedAt = isNum(cached.aqSavedAt) ? cached.aqSavedAt : null;
+      }
+      var meta = aqMetaFor(res[1], aqSavedAt, aqFailed);
+      saveCachedDetail(city, res[0], res[1], reqSeq, fetchedAt, aqSavedAt);
+      // 详情温度同步回标记/列表缓存（旧请求晚返回不覆写更新的温度；
+      // 定位位置的温度只进内存，saveTempsCache 落盘时过滤其坐标键）
+      if (isNum(res[0].current.temperature_2m)) {
+        var tk = city.lat + "," + city.lon;
+        if (isEphemeral(city)) ephemeralTempKeys[tk] = true;
+        if (!(state.tempsVer[tk] > reqSeq)) {
+          state.tempsVer[tk] = reqSeq;
+          state.temps[tk] = res[0].current.temperature_2m;
+          state.tempsAt[tk] = fetchedAt;
+          saveTempsCache();
+          renderCityList();
+          renderFavorites();
+        }
+      }
+      return { fc: res[0], aq: res[1], fromCache: false, savedAt: fetchedAt,
+        aqSavedAt: meta.aqSavedAt, aqStale: meta.aqStale, seq: reqSeq };
+    }).catch(function (err) {
+      // 有缓存时降级返回缓存并带上错误，调用方决定提示方式；无缓存才抛错
+      if (cached) {
+        var meta = aqMetaFor(cached.aq, cached.aqSavedAt, false);
+        return { fc: cached.fc, aq: cached.aq, fromCache: true,
+          savedAt: cached.savedAt, error: err,
+          aqSavedAt: meta.aqSavedAt, aqStale: meta.aqStale,
+          seq: detailCacheVer[key] || 0 };
+      }
+      throw err;
+    });
+    detailInFlight[key] = { promise: request, force: !!forceNew };
+    if (cycleId) cycleResults[key] = { cycle: cycleId, promise: request };
+    var clearInFlight = function () {
+      if (detailInFlight[key] && detailInFlight[key].promise === request) {
+        delete detailInFlight[key];
+      }
+    };
+    request.then(clearInFlight, clearInFlight);
     return request;
   }
 
@@ -555,7 +673,7 @@
   // 刷新失败保留缓存并注明时间；快速切换城市时旧请求的结果不许覆盖
   // 新选中的城市（detailSeq 竞态防护）。
   var detailSeq = 0;
-  function loadCityDetail(city, force) {
+  function loadCityDetail(city, force, cycleId) {
     var key = cityKey(city);
     var seq = ++detailSeq;
     // 换了城市就清掉旧详情的主题重画记录，避免切换主题时把上一个城市画回来
@@ -564,24 +682,28 @@
     // 缓存还新鲜（30 分钟内）且非强制刷新：直接用缓存，不重复请求接口。
     // 每小时自动刷新和手动刷新走 force=true，不受影响。
     if (cached && !force && Date.now() - cached.savedAt < TEMP_FRESH_MS) {
-      renderDetail(city, cached.fc, cached.aq, null, false);
+      renderDetail(city, cached.fc, cached.aq, null, false,
+        aqMetaFor(cached.aq, cached.aqSavedAt, false));
       return Promise.resolve();
     }
     if (cached) {
       renderDetail(city, cached.fc, cached.aq,
-        "📦 显示本地缓存（缓存于 " + fmtCacheTime(cached.savedAt) + "），正在后台刷新…", false);
+        "📦 显示本地缓存（缓存于 " + fmtCacheTime(cached.savedAt) + "），正在后台刷新…", false,
+        aqMetaFor(cached.aq, cached.aqSavedAt, false));
     } else {
       detailEl.innerHTML = '<p class="placeholder">正在加载 ' + esc(city.name) + ' 的天气…</p>';
     }
-    return fetchCityWeather(city, force).then(function (res) {
+    return fetchCityWeather(city, force, cycleId).then(function (res) {
       if (seq !== detailSeq) return; // 已切换到别的城市，不覆盖当前详情
       if (res.error && cached) {
         renderDetail(city, res.fc, res.aq,
           "⚠️ 网络刷新失败（" + res.error.message + "），显示本地缓存（缓存于 " +
-          fmtCacheTime(res.savedAt) + "）", true);
+          fmtCacheTime(res.savedAt) + "）", true,
+          { aqSavedAt: res.aqSavedAt, aqStale: res.aqStale });
         return;
       }
-      renderDetail(city, res.fc, res.aq, null, false);
+      renderDetail(city, res.fc, res.aq, null, false,
+        { aqSavedAt: res.aqSavedAt, aqStale: res.aqStale });
     }).catch(function (err) {
       if (seq !== detailSeq) return;
       detailEl.innerHTML =
@@ -595,8 +717,9 @@
   }
 
   // ---------- 详情渲染 ----------
-  function renderDetail(city, fc, aq, notice, showRetry) {
-    lastDetailRender = { city: city, fc: fc, aq: aq, notice: notice, showRetry: showRetry };
+  function renderDetail(city, fc, aq, notice, showRetry, aqMeta) {
+    lastDetailRender = { city: city, fc: fc, aq: aq, notice: notice,
+      showRetry: showRetry, aqMeta: aqMeta };
     var cur = (fc && fc.current) || {};
     var daily = (fc && fc.daily) || {};
     var hourly = (fc && fc.hourly) || {};
@@ -636,9 +759,12 @@
     html += card("风速", withUnit(cur.wind_speed_10m, " km/h"), windDir(cur.wind_direction_10m));
     html += card("紫外线（今日最高）", fmt(todayUv, 1),
       todayUv == null || isNaN(todayUv) ? "暂无数据" : uvLevel(todayUv));
-    html += card("空气质量 AQI", fmt(aqi),
-      aqi == null || isNaN(aqi) ? "暂无数据" :
-        aqiLevel(aqi) + (pm25 != null && !isNaN(pm25) ? " · PM2.5 " + fmt(pm25) : ""));
+    var aqiNote = aqi == null || isNaN(aqi) ? "暂无数据" :
+      aqiLevel(aqi) + (pm25 != null && !isNaN(pm25) ? " · PM2.5 " + fmt(pm25) : "");
+    if (aqi != null && !isNaN(aqi) && aqStaleNote(aqMeta)) {
+      aqiNote += " · " + aqStaleNote(aqMeta);
+    }
+    html += card("空气质量 AQI", fmt(aqi), aqiNote);
     html += card("日出 / 日落", sunrise + " / " + sunset);
     html += "</div>";
 
@@ -683,31 +809,14 @@
     }
   }
 
-  // 24 小时温度曲线（Canvas 手绘，零依赖）
+  // 24 小时温度曲线（Canvas 手绘，零依赖）：固定 24 个时间槽位，
+  // 缺失小时断线，不借用第 25 个时间点补位（横轴间距才真实）
   function drawHourlyChart(hourly, currentTime) {
     var canvas = document.getElementById("hourlyChart");
-    if (!canvas || !Array.isArray(hourly.time) ||
-        !Array.isArray(hourly.temperature_2m)) return;
-    var startIdx = 0;
-    if (currentTime) {
-      var hourKey = String(currentTime).slice(0, 13) + ":00";
-      var idx = hourly.time.indexOf(hourKey);
-      if (idx >= 0) startIdx = idx;
-      else {
-        // 精确整点对不上时，取第一个不早于当前小时的时间点，避免画到过去
-        for (var s = 0; s < hourly.time.length; s++) {
-          if (String(hourly.time[s]) >= hourKey) { startIdx = s; break; }
-        }
-      }
-    }
-    // 只保留温度有效的点，null/缺失不能参与 min/max 与坐标计算
-    var times = [], temps = [];
-    for (var i = startIdx; i < hourly.time.length && temps.length < 24; i++) {
-      if (isNum(hourly.temperature_2m[i])) {
-        times.push(String(hourly.time[i]));
-        temps.push(hourly.temperature_2m[i]);
-      }
-    }
+    if (!canvas || !hourly || !Array.isArray(hourly.time)) return;
+    var slots = hourlySlots(hourly, currentTime);
+    var temps = slots.map(function (sl) { return sl.temp; })
+      .filter(function (t) { return t !== null; });
     if (temps.length < 2) return;
 
     var dpr = window.devicePixelRatio || 1;
@@ -719,7 +828,7 @@
     var min = Math.min.apply(null, temps), max = Math.max.apply(null, temps);
     if (max - min < 4) { max += 2; min -= 2; }
     var padL = 46, padR = 12, padT = 22, padB = 26; // 左边留足：-18° 刻度与首点标签不贴字
-    function X(i) { return padL + (w - padL - padR) * i / (temps.length - 1); }
+    function X(i) { return padL + (w - padL - padR) * i / 23; }
     function Y(t) { return padT + (h - padT - padB) * (1 - (t - min) / (max - min)); }
 
     // 网格线与纵轴刻度
@@ -731,25 +840,42 @@
       c.fillText(Math.round(t) + "°", padL - 7, Y(t) + 4);
     });
     c.textAlign = "left";
-    // 面积填充
-    c.beginPath();
-    temps.forEach(function (t, i) { i === 0 ? c.moveTo(X(i), Y(t)) : c.lineTo(X(i), Y(t)); });
-    c.lineTo(X(temps.length - 1), h - padB); c.lineTo(X(0), h - padB); c.closePath();
-    c.fillStyle = palette().chartArea; c.fill();
-    // 折线
-    c.beginPath();
-    temps.forEach(function (t, i) { i === 0 ? c.moveTo(X(i), Y(t)) : c.lineTo(X(i), Y(t)); });
-    c.strokeStyle = palette().chartLine; c.lineWidth = 2; c.stroke();
-    // 数据点与标签（每 3 小时标一次）
-    temps.forEach(function (t, i) {
+    // 连续槽位分段：缺失槽断开，面积与折线都按段画
+    var segments = [], seg = [];
+    slots.forEach(function (sl, i) {
+      if (sl.temp === null) { if (seg.length) segments.push(seg); seg = []; }
+      else seg.push(i);
+    });
+    if (seg.length) segments.push(seg);
+    segments.forEach(function (idxs) {
+      if (idxs.length < 2) return;
+      c.beginPath();
+      idxs.forEach(function (i, j) {
+        j === 0 ? c.moveTo(X(i), Y(slots[i].temp)) : c.lineTo(X(i), Y(slots[i].temp));
+      });
+      c.lineTo(X(idxs[idxs.length - 1]), h - padB); c.lineTo(X(idxs[0]), h - padB);
+      c.closePath();
+      c.fillStyle = palette().chartArea; c.fill();
+    });
+    segments.forEach(function (idxs) {
+      c.beginPath();
+      idxs.forEach(function (i, j) {
+        j === 0 ? c.moveTo(X(i), Y(slots[i].temp)) : c.lineTo(X(i), Y(slots[i].temp));
+      });
+      c.strokeStyle = palette().chartLine; c.lineWidth = 2; c.stroke();
+    });
+    // 数据点与标签（每 3 小时标一次；缺失槽只标时间不标温度）
+    slots.forEach(function (sl, i) {
       if (i % 3 !== 0) return;
-      c.beginPath(); c.arc(X(i), Y(t), 3, 0, Math.PI * 2);
-      c.fillStyle = tempColor(t); c.fill();
-      c.fillStyle = palette().chartLabel; c.textAlign = "center";
       var labelX = Math.max(20, Math.min(w - 20, X(i))); // 首尾标签不溢出画布
-      c.fillText(Math.round(t) + "°", labelX, Y(t) - 8);
-      c.fillStyle = palette().chartAxis;
-      c.fillText(times[i].slice(11, 16), labelX, h - 8);
+      if (sl.temp !== null) {
+        c.beginPath(); c.arc(X(i), Y(sl.temp), 3, 0, Math.PI * 2);
+        c.fillStyle = tempColor(sl.temp); c.fill();
+        c.fillStyle = palette().chartLabel; c.textAlign = "center";
+        c.fillText(Math.round(sl.temp) + "°", labelX, Y(sl.temp) - 8);
+      }
+      c.fillStyle = palette().chartAxis; c.textAlign = "center";
+      c.fillText(sl.label, labelX, h - 8);
       c.textAlign = "left";
     });
   }
@@ -1399,8 +1525,11 @@
         return;
       }
       compareCities.push(slimCity(city));
+      if (isEphemeral(city)) {
+        showStatus("「当前位置」仅本次会话保留在对比中，刷新后自动移出。", 3500);
+      }
     }
-    lsSet(LS_COMPARE, compareCities);
+    lsSet(LS_COMPARE, compareCities.filter(function (c) { return !isEphemeral(c); }));
     renderFavorites();
     renderCompare();
     loadCompare(false);
@@ -1414,7 +1543,7 @@
   }
   // 加载对比数据：复用数据层缓存/竞态守卫，限并发 2 防配额突发，
   // 单城失败只降级该列（有缓存显示缓存），不拖垮整表。
-  function loadCompare(force) {
+  function loadCompare(force, cycleId) {
     var seq = ++compareSeq;
     var queue = compareCities.slice();
     if (!queue.length) { renderCompare(); return Promise.resolve(); }
@@ -1427,10 +1556,14 @@
     function worker() {
       if (idx >= queue.length) return Promise.resolve();
       var city = queue[idx++];
-      return fetchCityWeather(city, force).then(function (res) {
+      return fetchCityWeather(city, force, cycleId).then(function (res) {
         if (seq !== compareSeq) return;
+        var prev = compareData[cityKey(city)];
+        // 版本守卫：旧请求晚返回不许把对比表打回旧值（与详情不一致）
+        if (prev && isNum(prev.seq) && isNum(res.seq) && prev.seq > res.seq) return;
         compareData[cityKey(city)] = { city: city, fc: res.fc, aq: res.aq,
-          fromCache: res.fromCache, savedAt: res.savedAt, error: res.error || null };
+          fromCache: res.fromCache, savedAt: res.savedAt, error: res.error || null,
+          aqSavedAt: res.aqSavedAt, aqStale: res.aqStale, seq: res.seq };
         renderCompare();
       }).catch(function (err) {
         if (seq !== compareSeq) return;
@@ -1445,19 +1578,13 @@
   function compareMetrics(entry) {
     var fc = (entry && entry.fc) || {};
     var cur = fc.current || {};
-    var hourly = fc.hourly || {};
     var precip = null;
-    if (Array.isArray(hourly.time) && Array.isArray(hourly.precipitation_probability)) {
-      var hourKey = cur.time ? String(cur.time).slice(0, 13) + ":00" : null;
-      var start = hourKey ? hourly.time.indexOf(hourKey) : 0;
-      if (start < 0) start = 0;
-      for (var i = start; i < Math.min(start + 24, hourly.time.length); i++) {
-        if (isNum(hourly.precipitation_probability[i])) {
-          precip = precip === null ? hourly.precipitation_probability[i] :
-            Math.max(precip, hourly.precipitation_probability[i]);
-        }
+    // 降水概率取未来 24 个时间槽内最高，缺失小时不借第 25 点
+    hourlySlots(fc.hourly || {}, cur.time).forEach(function (sl) {
+      if (sl.precip !== null) {
+        precip = precip === null ? sl.precip : Math.max(precip, sl.precip);
       }
-    }
+    });
     if (precip === null && fc.daily &&
         Array.isArray(fc.daily.precipitation_probability_max)) {
       precip = fc.daily.precipitation_probability_max[0];
@@ -1468,22 +1595,16 @@
       humidity: cur.relative_humidity_2m,
       wind: cur.wind_speed_10m,
       windDir: windDir(cur.wind_direction_10m),
-      aqi: entry && entry.aq && entry.aq.current ? entry.aq.current.us_aqi : null
+      aqi: entry && entry.aq && entry.aq.current ? entry.aq.current.us_aqi : null,
+      aqSavedAt: entry ? entry.aqSavedAt : null,
+      aqStale: !!(entry && entry.aqStale)
     };
   }
   function compareHourlyTemps(entry) {
     var fc = (entry && entry.fc) || {};
-    var hourly = fc.hourly || {};
-    var out = [];
-    if (!Array.isArray(hourly.time) || !Array.isArray(hourly.temperature_2m)) return out;
-    var hourKey = fc.current && fc.current.time ?
-      String(fc.current.time).slice(0, 13) + ":00" : null;
-    var start = hourKey ? hourly.time.indexOf(hourKey) : 0;
-    if (start < 0) start = 0;
-    for (var i = start; i < Math.min(start + 24, hourly.time.length); i++) {
-      out.push(isNum(hourly.temperature_2m[i]) ? hourly.temperature_2m[i] : null);
-    }
-    return out;
+    // 与详情曲线同一槽位对齐：缺失小时为 null 断线，不整体前移
+    return hourlySlots(fc.hourly || {}, fc.current && fc.current.time)
+      .map(function (sl) { return sl.temp; });
   }
   function renderCompare() {
     if (!comparePanelEl || !compareCities) return;
@@ -1536,7 +1657,8 @@
         }],
         ["AQI", function (m) {
           return num(m.aqi, "") +
-            (isNum(m.aqi) ? '<span class="sub-note">' + aqiLevel(m.aqi) + "</span>" : "");
+            (isNum(m.aqi) ? '<span class="sub-note">' + aqiLevel(m.aqi) +
+              (m.aqStale ? " · 可能已过期" : "") + "</span>" : "");
         }]
       ];
       rows.forEach(function (row) {
@@ -1548,8 +1670,14 @@
       html += "</tbody></table></div>";
       var cacheNotes = compareCities.map(function (c) {
         var e = compareData[cityKey(c)];
-        return e && e.fromCache && e.savedAt ?
-          c.name + "缓存于 " + fmtCacheTime(e.savedAt) : null;
+        var notes = [];
+        if (e && e.fromCache && e.savedAt) {
+          notes.push(c.name + "缓存于 " + fmtCacheTime(e.savedAt));
+        }
+        if (e && e.aqStale && e.aq && e.aq.current) {
+          notes.push(c.name + " " + aqStaleNote(e));
+        }
+        return notes.length ? notes.join("；") : null;
       }).filter(Boolean);
       var withData = compareCities.filter(function (c) {
         var e = compareData[cityKey(c)];
@@ -1664,8 +1792,20 @@
     state.selected = city;
     needsDraw = true;
     state.lastInteract = Date.now();
-    // 记住上次查看的城市；定位的自定义位置不保存（精确坐标不落盘）
-    if (!opts || opts.persist !== false) lsSet(LS_LAST_CITY, slimCity(city));
+    if (isEphemeral(city)) {
+      // 临时定位位置仅内存：登记温度键供落盘过滤，并清掉旧版本
+      // 可能已落盘的该位置详情/温度缓存
+      ephemeralTempKeys[city.lat + "," + city.lon] = true;
+      if (detailCache[cityKey(city)]) {
+        delete detailCache[cityKey(city)];
+        lsSet(LS_DETAIL_CACHE, detailCache);
+      }
+      saveTempsCache();
+    }
+    // 记住上次查看的城市；定位的临时位置不保存（近似坐标不落盘）
+    if (!isEphemeral(city) && (!opts || opts.persist !== false)) {
+      lsSet(LS_LAST_CITY, slimCity(city));
+    }
     if (rotate) rotateTo(city);
     renderCityList();
     renderFavorites();
@@ -1748,9 +1888,10 @@
     refreshAll();
   });
 
-  // 自动定位：只在用户主动点击并授权后请求；精确坐标不上传、不保存，
-  // 命中附近预置城市就打开该城市，否则以取整到 2 位小数（约 1 公里）
-  // 的「当前位置」打开详情，地球仪上正常标记。
+  // 自动定位：只在用户主动点击并授权后请求；精确坐标不上传、不保存。
+  // 命中附近预置城市就打开该城市（按普通城市处理）；否则以取整到
+  // 2 位小数（约 1 公里）的临时「当前位置」打开详情——近似坐标也只
+  // 保存在本次会话内存，不写任何本地缓存，刷新即消失。
   var locateBtn = document.getElementById("locateBtn");
   if (locateBtn) {
     locateBtn.addEventListener("click", function () {
@@ -1774,11 +1915,11 @@
           showStatus("📍 已定位到 " + best.name + " 附近。", 3500);
           selectCity(best, true);
         } else {
-          showStatus("📍 已定位到当前位置（坐标已取整，不保存精确位置）。", 3500);
+          showStatus("📍 已定位到当前位置（坐标取整约 1 公里，仅本次会话内存，刷新即消失）。", 4500);
           selectCity({
             name: "当前位置", en: "",
             lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100,
-            region: "search", admin: "定位位置"
+            region: "search", admin: "定位位置", ephemeral: true
           }, true, { persist: false });
         }
       }, function (err) {
@@ -1807,6 +1948,7 @@
 
   // ---------- 刷新与初始化 ----------
   var refreshBtn = document.getElementById("refreshBtn");
+  var refreshCycle = 0; // 同一次刷新共用一个周期号，详情与对比同城共享请求
   function refreshAll() {
     if (state.refreshing) return; // 防重复点击并发刷新
     state.refreshing = true;
@@ -1814,8 +1956,9 @@
     refreshBtn.disabled = true;
     refreshBtn.textContent = "刷新中…";
     // 不清空旧温度：先显示缓存/旧数据，后台刷新成功后覆盖，避免标记闪烁变灰
-    var jobs = [loadMarkerTemps(true), loadCompare(true)];
-    if (state.selected) jobs.push(loadCityDetail(state.selected, true));
+    var cycleId = ++refreshCycle;
+    var jobs = [loadMarkerTemps(true), loadCompare(true, cycleId)];
+    if (state.selected) jobs.push(loadCityDetail(state.selected, true, cycleId));
     Promise.all(jobs).then(done, done);
     function done() {
       state.refreshing = false;
@@ -1850,6 +1993,7 @@
 
   // 恢复上次查看的城市（无记录或记录损坏时默认长春）
   var lastCity = lsGet(LS_LAST_CITY, null);
+  if (lastCity && (lastCity.ephemeral || lastCity.name === "当前位置")) lastCity = null;
   var initialCity = validCity(lastCity) ? slimCity(lastCity) :
     (CITIES.filter(function (c) { return c.name === "长春"; })[0] || CITIES[0]);
   if (initialCity.region === "china" || initialCity.region === "world") {
