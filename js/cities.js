@@ -1,7 +1,7 @@
 // 全球主要城市列表（中国地级行政区目录见 js/china-cities.js）
 // 字段：name 中文名，en 英文名，lat 纬度，lon 经度，region 所属（world），admin 所属国家
 // 任意其他城市可通过页面顶部搜索框查询（Open-Meteo 地理编码接口，中英文均可）。
-window.WORLD_CITIES = [
+export const WORLD_CITIES = [
   { name: "东京", en: "Tokyo", lat: 35.6762, lon: 139.6503, region: "world", admin: "日本" },
   { name: "大阪", en: "Osaka", lat: 34.6937, lon: 135.5023, region: "world", admin: "日本" },
   { name: "首尔", en: "Seoul", lat: 37.5665, lon: 126.9780, region: "world", admin: "韩国" },

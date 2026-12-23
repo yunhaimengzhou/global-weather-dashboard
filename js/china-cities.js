@@ -4,7 +4,7 @@
 // 中心坐标由 GCJ-02 转换为 WGS-84 以匹配 Open-Meteo；港澳台坐标经
 // Open-Meteo 地理编码接口核取（GeoNames 数据，CC BY 4.0）。
 // 字段：name 显示名，lat 纬度，lon 经度，region 所属（china），admin 所属省份
-window.CHINA_CITIES = [
+export const CHINA_CITIES = [
   // ---------- 北京 ----------
   { name: "北京", lat: 39.9036, lon: 116.3990, region: "china", admin: "北京" },
   // ---------- 天津 ----------
