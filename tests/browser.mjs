@@ -48,7 +48,8 @@ let pass = 0, fail = 0;
 const check = (n, c, x = "") => { c ? pass++ : fail++; console.log(c ? "PASS" : "FAIL", n, x); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let mockMode = "normal"; // normal | race | aqfail | missingHour
+let mockMode = "normal"; // normal | race | aqfail | missingHour | layerfail
+let layerRequests = 0; const layerChunkSizes = [];
 let nanjingDetailCount = 0;
 const NJ = { name: "南京", en: "", lat: 32.0436, lon: 118.7622, region: "china", admin: "江苏" };
 const CC = { name: "长春", en: "", lat: 43.8844, lon: 125.318, region: "china", admin: "吉林" };
@@ -59,6 +60,25 @@ function mock(url) {
   const lats = u.searchParams.get("latitude").split(",").map(Number);
   const lons = u.searchParams.get("longitude").split(",").map(Number);
   const tempAt = (lat, lon) => Math.round((30 - lat * 1.05 + Math.sin(lon) * 2) * 10) / 10;
+  if ((u.searchParams.get("hourly") || "").includes("wind_speed_10m")) {
+    // v0.7 图层批量：统一北京时间轴 25 小时，温度随小时明显变化便于断言
+    layerRequests++; layerChunkSizes.push(lats.length);
+    const start = u.searchParams.get("start_hour") || "2026-12-23T09:00";
+    const baseMs = Date.parse(start + ":00Z");
+    const times = [], pad2 = (n) => String(n).padStart(2, "0");
+    for (let h = 0; h < 25; h++) {
+      const d = new Date(baseMs + h * 3600e3);
+      times.push(d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" +
+        pad2(d.getUTCDate()) + "T" + pad2(d.getUTCHours()) + ":00");
+    }
+    return lats.map((lat, i) => {
+      const b = tempAt(lat, lons[i]);
+      return { timezone: "Asia/Shanghai", hourly: { time: times,
+        temperature_2m: times.map((_, h) => Math.round((b + h * 0.8) * 10) / 10),
+        precipitation_probability: times.map((_, h) => (h * 4) % 101),
+        wind_speed_10m: times.map((_, h) => 5 + h) } };
+    });
+  }
   if (!(u.searchParams.get("hourly") || "").includes("temperature_2m")) {
     const items = lats.map((lat, i) => ({ current: { temperature_2m: tempAt(lat, lons[i]) } }));
     return items.length === 1 ? items[0] : items;
@@ -95,6 +115,12 @@ async function newPage(ctx) {
     if (!req.url().includes("open-meteo.com")) { req.continue().catch(() => {}); return; }
     try {
       const u = new URL(req.url());
+      if (mockMode === "layerfail" &&
+          (u.searchParams.get("hourly") || "").includes("wind_speed_10m")) {
+        layerRequests++;
+        await req.respond({ status: 500, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" });
+        return;
+      }
       if (mockMode === "aqfail" && u.hostname.startsWith("air-quality")) {
         await req.respond({ status: 500, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" });
         return;
@@ -204,7 +230,7 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
   await sleep(2000);
   const keys = await pg.evaluate(async () => caches.keys());
   check("SW 保留其他应用缓存", keys.includes("unrelated-test-cache"), keys.join(","));
-  check("SW 清理本项目旧缓存", !keys.includes("gwd-v0.5.0") && keys.includes("gwd-v0.6.1"), keys.join(","));
+  check("SW 清理本项目旧缓存", !keys.includes("gwd-v0.5.0") && keys.includes("gwd-v0.7.0"), keys.join(","));
   await c.close();
 }
 // 2) 同城同时是选中+对比城市刷新：共享一次请求，详情与对比一致
@@ -310,6 +336,152 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
     return hits;
   });
   check("近似坐标未写入 localStorage", leaked.length === 0, leaked.join(","));
+  await c.close();
+}
+
+// ---- v0.7 气象图层 + 时间轴 ----
+{
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.setViewport({ width: 1280, height: 900 });
+  layerRequests = 0; layerChunkSizes.length = 0;
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  check("图层默认关闭且零图层请求", layerRequests === 0 &&
+    await pg.$eval("#layerTimeline", (e) => e.hidden));
+  // 按省筛选暂停自转，像素对比才稳定
+  await pg.select("#adminFilter", "吉林");
+  await sleep(1200);
+  // 球盘区域网格采样（单点可能恰落在颜色相近处，区域均差才可靠）
+  const centerPixel = () => pg.evaluate(() => {
+    const cv = document.getElementById("globe");
+    const ctx2 = cv.getContext("2d");
+    const pts = [];
+    for (let fy = 0.25; fy <= 0.75; fy += 0.05)
+      for (let fx = 0.25; fx <= 0.75; fx += 0.05) {
+        const d = ctx2.getImageData(Math.floor(cv.width * fx),
+          Math.floor(cv.height * fy), 1, 1).data;
+        pts.push(d[0], d[1], d[2]);
+      }
+    return pts;
+  });
+  const meanDiff = (a, b) =>
+    a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
+  const detailBefore = await pg.$eval("#detail .big-temp", (e) => e.textContent);
+  const pxOff = await centerPixel();
+  await pg.click('[data-layer="temperature"]');
+  await sleep(1500);
+  check("开启温度图层批量请求 5 批", layerRequests === 5, String(layerRequests));
+  check("图层分片 100/100/100/100/15",
+    layerChunkSizes.join(",") === "100,100,100,100,15", layerChunkSizes.join(","));
+  check("时间轴显示且标注北京时间现在", await pg.evaluate(() =>
+    !document.getElementById("layerTimeline").hidden &&
+    document.getElementById("layerHourLabel").textContent.includes("北京时间") &&
+    document.getElementById("layerHourLabel").textContent.includes("现在")));
+  check("温度图例带单位", await pg.evaluate(() =>
+    document.getElementById("legendTitle").textContent === "温度" &&
+    document.getElementById("legendLeft").textContent === "-25°C" &&
+    document.getElementById("legendRight").textContent === "42°C"));
+  check("图层说明诚实标注站点插值", await pg.$eval("#layerNote",
+    (e) => e.textContent.includes("站点插值") && e.textContent.includes("非卫星云图")));
+  const pxOn = await centerPixel();
+  check("开启图层后球面像素变化", meanDiff(pxOn, pxOff) > 2, meanDiff(pxOn, pxOff).toFixed(2));
+  // 拖动滑杆到 +24 小时：图层/标记随时刻变，详情不变，零新请求
+  await pg.evaluate(() => {
+    const sl = document.getElementById("layerSlider");
+    sl.value = "24"; sl.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await sleep(600);
+  const px24 = await centerPixel();
+  check("滑杆 +24 小时球面像素再变", meanDiff(px24, pxOn) > 2, meanDiff(px24, pxOn).toFixed(2));
+  check("时刻标签 +24 小时", await pg.$eval("#layerHourLabel",
+    (e) => e.textContent.includes("+24 小时")));
+  check("时间轴不改详情数据", await pg.$eval("#detail .big-temp",
+    (e) => e.textContent) === detailBefore);
+  check("拖动时间轴零新请求", layerRequests === 5, String(layerRequests));
+  // 现在复位 + 播放/暂停
+  await pg.click("#layerNowBtn"); await sleep(300);
+  check("现在一键复位", await pg.evaluate(() =>
+    document.getElementById("layerSlider").value === "0" &&
+    document.getElementById("layerHourLabel").textContent.includes("现在")));
+  await pg.click("#layerPlayBtn"); await sleep(2100);
+  const playedTo = await pg.$eval("#layerSlider", (e) => Number(e.value));
+  check("播放自动推进时刻", playedTo >= 1, String(playedTo));
+  await pg.click("#layerPlayBtn"); await sleep(200);
+  check("暂停按钮文案恢复", await pg.$eval("#layerPlayBtn",
+    (e) => e.textContent.includes("播放")));
+  // 切换降水/风速图层：零新请求，图例单位切换
+  await pg.click('[data-layer="precipitation"]'); await sleep(500);
+  check("降水图层图例与零新请求", layerRequests === 5 &&
+    await pg.evaluate(() =>
+      document.getElementById("legendTitle").textContent === "降水概率" &&
+      document.getElementById("legendRight").textContent === "100%"));
+  await pg.click('[data-layer="wind"]'); await sleep(500);
+  check("风速图层图例带 km/h", await pg.evaluate(() =>
+    document.getElementById("legendTitle").textContent === "风速" &&
+    document.getElementById("legendRight").textContent === "80 km/h"));
+  // 深浅主题下图层可读（切换不报错、图例仍在）
+  const theme0 = await pg.evaluate(() =>
+    document.documentElement.getAttribute("data-theme"));
+  await pg.click("#themeBtn"); await sleep(500);
+  await pg.click("#themeBtn"); await sleep(500);
+  const theme1 = await pg.evaluate(() =>
+    document.documentElement.getAttribute("data-theme"));
+  check("主题轮换后图层仍开启", theme0 !== theme1 &&
+    await pg.$eval('[data-layer="wind"]', (e) => e.classList.contains("active")),
+    theme0 + "->" + theme1);
+  // 关闭图层：时间轴隐藏，图例恢复冷/热
+  await pg.click('[data-layer="off"]'); await sleep(400);
+  check("关闭图层恢复默认图例", await pg.evaluate(() =>
+    document.getElementById("layerTimeline").hidden &&
+    document.getElementById("legendLeft").textContent === "冷"));
+  // 30 分钟缓存：重载后开启图层零新请求（localStorage 缓存命中）
+  await pg.reload({ waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  await pg.click('[data-layer="temperature"]'); await sleep(800);
+  check("重载后图层走 30 分钟缓存零请求", layerRequests === 5,
+    String(layerRequests));
+  check("缓存命中后时间轴可用", await pg.evaluate(() =>
+    !document.getElementById("layerTimeline").hidden &&
+    document.getElementById("layerNote").textContent.includes("站点插值")));
+  // 手机 375px：图层开启无横向溢出
+  await pg.setViewport({ width: 375, height: 812 });
+  await sleep(700);
+  const ov = await pg.evaluate(() =>
+    document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check("375px 图层开启无横向溢出", ov <= 0, String(ov));
+  // 性能：图层开启自转时帧率（软件渲染环境宽松阈值，只防数量级卡顿）
+  await pg.setViewport({ width: 1280, height: 900 });
+  await pg.select("#adminFilter", "全部");
+  await sleep(4500); // 等空闲自转开始
+  const frames = await pg.evaluate(() => new Promise((resolve) => {
+    let n = 0; const t0 = performance.now();
+    function step() {
+      n++;
+      if (performance.now() - t0 < 2000) requestAnimationFrame(step);
+      else resolve(n);
+    }
+    requestAnimationFrame(step);
+  }));
+  check("图层开启自转帧率可接受(2秒帧数)", frames >= 24, String(frames));
+  await c.close();
+}
+// 图层加载失败：只关图层，详情照常
+{
+  mockMode = "layerfail"; layerRequests = 0;
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  await pg.click('[data-layer="temperature"]');
+  await sleep(1500);
+  check("图层失败自动关闭并提示", await pg.evaluate(() =>
+    document.querySelector('[data-layer="off"]').classList.contains("active") &&
+    document.getElementById("layerTimeline").hidden &&
+    document.getElementById("layerNote").textContent.includes("加载失败")));
+  check("图层失败不影响详情", await pg.$eval("#detail",
+    (e) => e.textContent.includes("°")));
+  mockMode = "normal";
   await c.close();
 }
 

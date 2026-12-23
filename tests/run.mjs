@@ -1,10 +1,13 @@
 // 零依赖回归测试：node tests/run.mjs
-// 覆盖：JS 语法、城市数据完整性、关键修复守卫（null 数值、经度归一、
-// 竞态版本、超时正文、搜索标记合并）、v0.6 对比/定位/PWA 结构、安全自查。
+// 覆盖：JS 语法（ES 模块）、城市数据完整性、关键修复守卫（null 数值、经度归一、
+// 竞态版本、超时正文、搜索标记合并）、v0.6 对比/定位/PWA 结构、
+// v0.7 模块拆分/气象图层/时间轴守卫、安全自查。
 // 真浏览器行为测试见 tests/browser.mjs（可选，需 puppeteer-core + Chrome）。
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, mkdtempSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -15,19 +18,25 @@ function check(name, cond, extra = "") {
   else { fail++; console.log("FAIL", name, extra); }
 }
 
-// 1) 全部 JS 语法
-for (const f of ["js/app.js", "js/cities.js", "js/china-cities.js", "js/land.js", "sw.js"]) {
-  try { new vm.Script(read(f), { filename: f }); check("语法 " + f, true); }
-  catch (e) { check("语法 " + f, false, e.message); }
+// 1) 全部 JS 语法（ES 模块复制为 .mjs 用 node --check，sw.js 为经典脚本）
+const MODULES = ["js/app.js", "js/data.js", "js/globe.js", "js/ui.js",
+  "js/cities.js", "js/china-cities.js", "js/land.js"];
+const tmpCheck = join(mkdtempSync(join(tmpdir(), "gwd-check-")), "check.mjs");
+for (const f of MODULES) {
+  try {
+    writeFileSync(tmpCheck, read(f));
+    execFileSync(process.execPath, ["--check", tmpCheck], { stdio: "pipe" });
+    check("语法 " + f, true);
+  } catch (e) { check("语法 " + f, false, String(e.stderr || e.message).slice(0, 200)); }
 }
+try { new vm.Script(read("sw.js"), { filename: "sw.js" }); check("语法 sw.js", true); }
+catch (e) { check("语法 sw.js", false, e.message); }
 
 // 2) 城市数据：数量、坐标范围、重名
-const sandbox = { window: {} };
-vm.createContext(sandbox);
-vm.runInContext(read("js/china-cities.js"), sandbox);
-vm.runInContext(read("js/cities.js"), sandbox);
-const china = sandbox.window.CHINA_CITIES || [];
-const world = sandbox.window.WORLD_CITIES || [];
+const china = (await import(pathToFileURL(join(root, "js/china-cities.js")).href)).CHINA_CITIES || [];
+const world = (await import(pathToFileURL(join(root, "js/cities.js")).href)).WORLD_CITIES || [];
+const land = (await import(pathToFileURL(join(root, "js/land.js")).href)).LAND_RINGS || [];
+check("陆地轮廓数据为数组且非空", Array.isArray(land) && land.length > 50, String(land.length));
 check("中国地级行政区 375 个", china.length === 375, String(china.length));
 check("全球城市 40 个", world.length === 40, String(world.length));
 const all = china.concat(world);
@@ -40,7 +49,10 @@ check("长春/四平/南京在目录中",
   ["长春", "四平", "南京"].every((n) => all.some((c) => c.name === n)));
 
 // 3) 关键修复守卫（防回归：这些字符串消失说明修复被改没了）
-const app = read("js/app.js");
+// 守卫在全部模块拼接文本上查（拆分后修复逻辑分布在 data/globe/ui/app）
+const app = MODULES.map((f) => read(f)).join("\n");
+const dataJs = read("js/data.js"), globeJs = read("js/globe.js"),
+  uiJs = read("js/ui.js"), appJs = read("js/app.js");
 check("isNum 类型检查存在", /function isNum\(v\) \{ return typeof v === "number"/.test(app));
 const bareIsFinite = app.split("\n").filter((l) =>
   /(^|[^.\w])isFinite\(/.test(l) && !l.trim().startsWith("//") &&
@@ -94,7 +106,7 @@ for (const icon of manifest.icons) {
 
 // 4b) v0.6.1 修复守卫（第二轮审查五项）
 check("SW 只清理本项目旧缓存", sw.includes('key.indexOf("gwd-") === 0') &&
-  sw.includes('CACHE_VERSION = "gwd-v0.6.1"'));
+  sw.includes('CACHE_VERSION = "gwd-v0.7.0"'));
 check("同刷新周期同城共享请求", app.includes("cycleResults") &&
   app.includes("existing.force") && app.includes("refreshCycle"));
 check("AQI 独立数据时间与过期标注", app.includes("aqSavedAt") &&
@@ -106,10 +118,51 @@ check("定位临时位置仅内存不落盘", app.includes("isEphemeral") &&
 check("页脚隐私说明写清定位缓存范围",
   index.includes("只保存在本次会话内存") && index.includes("刷新即消失"));
 
+
+// 4c) v0.7 模块拆分 + 气象图层 + 时间轴守卫
+check("入口为 ES 模块且无旧全局脚本", index.includes('type="module" src="js/app.js"') &&
+  !index.includes("window.CHINA_CITIES") && !app.includes("window.CHINA_CITIES") &&
+  !app.includes("window.LAND_RINGS"));
+check("模块分工 data/globe/ui/app", dataJs.includes("fetchCityWeather") &&
+  globeJs.includes("function drawGlobe") && uiJs.includes("function renderDetail") &&
+  appJs.includes("hooks.renderCityList"));
+check("SW 缓存清单含新模块", ["js/data.js", "js/globe.js", "js/ui.js"]
+  .every((f) => sw.includes(f)));
+check("图层按钮全中文四档", ["关闭", "温度", "降水", "风速"]
+  .every((t) => index.includes(">" + t + "</button>")) &&
+  index.includes('data-layer="temperature"'));
+check("时间轴滑杆 0-24 与播放/现在", index.includes('id="layerSlider"') &&
+  index.includes('max="24"') && index.includes('id="layerPlayBtn"') &&
+  index.includes('id="layerNowBtn"') && uiJs.includes("layerPlayTimer"));
+check("图层批量请求分片与字段裁剪", dataJs.includes("function fetchLayerData") &&
+  dataJs.includes("i += 100") &&
+  dataJs.includes("hourly=temperature_2m,precipitation_probability,wind_speed_10m") &&
+  dataJs.includes("start_hour=") && dataJs.includes("end_hour="));
+check("图层分片数 415 城共 5 批", Math.ceil(all.length / 100) === 5,
+  String(Math.ceil(all.length / 100)));
+check("图层统一北京时间轴", dataJs.includes("timezone=Asia%2FShanghai") &&
+  dataJs.includes("beijingHourBase") && index.includes("北京时间"));
+check("图层 30 分钟缓存", dataJs.includes("LAYER_FRESH_MS = 30 * 60 * 1000") &&
+  dataJs.includes("gwd:layerCache:v1") && dataJs.includes("layerDataFresh"));
+check("图层失败只关图层降级", uiJs.includes("已关闭图层") &&
+  uiJs.includes("其他功能不受影响"));
+check("IDW 插值与稀疏降透明", globeJs.includes("function renderLayerGrid") &&
+  globeJs.includes("sumWV / sumW") && globeJs.includes("无站点覆盖：保持透明"));
+check("诚实标注站点插值非卫星云图", index.includes("非卫星云图") &&
+  uiJs.includes("城市站点插值"));
+check("图例带单位", uiJs.includes('"-25°C"') && uiJs.includes('"100%"') &&
+  uiJs.includes('"80 km/h"') && index.includes('id="legendBar"'));
+check("标记温度随时间轴", globeJs.includes("layerValueAt(city, \"temperature\""));
+check("缺失小时不造假", dataJs.includes("缺失小时保留 null"));
+check("README 写清 file 预览限制", read("README.md").includes("file://") &&
+  read("README.md").includes("静态服务器"));
+
 // 5) 安全自查：无密钥/邮箱/IP
 const secretRe = /(api[_-]?key|secret|password|token\s*[:=]\s*["'][^"']+|[\w.+-]+@[\w-]+\.[\w.]+|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b)/i;
-for (const f of ["index.html", "js/app.js", "sw.js", "manifest.webmanifest",
-                 "css/style.css", "README.md", "CHANGELOG.md"]) {
+for (const f of ["index.html", "js/app.js", "js/data.js", "js/globe.js",
+                 "js/ui.js", "js/cities.js", "js/china-cities.js", "sw.js",
+                 "manifest.webmanifest", "css/style.css", "README.md",
+                 "CHANGELOG.md"]) {
   const hits = read(f).split("\n").filter((l) => secretRe.test(l) &&
     !l.includes("animToken") && !l.includes("127.0.0.1") && !l.includes("localhost"));
   check("安全自查 " + f, hits.length === 0, hits[0] || "");
