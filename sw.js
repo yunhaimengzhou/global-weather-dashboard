@@ -9,7 +9,7 @@
 // 发版时改 CACHE_VERSION，activate 会清理旧版本缓存。
 "use strict";
 
-var CACHE_VERSION = "gwd-v0.6.0";
+var CACHE_VERSION = "gwd-v0.6.1";
 var SHELL = [
   "./",
   "index.html",
@@ -34,8 +34,11 @@ self.addEventListener("install", function (event) {
 self.addEventListener("activate", function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
+      // 只清理本项目旧版缓存（gwd- 前缀）：同一域名下可能还有其他项目，
+      // 不能把别人的缓存一起删掉
       return Promise.all(keys.map(function (key) {
-        return key === CACHE_VERSION ? null : caches.delete(key);
+        return key.indexOf("gwd-") === 0 && key !== CACHE_VERSION ?
+          caches.delete(key) : null;
       }));
     }).then(function () { return self.clients.claim(); })
   );
