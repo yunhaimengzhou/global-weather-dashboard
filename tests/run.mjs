@@ -92,6 +92,20 @@ for (const icon of manifest.icons) {
   } else check("图标 " + icon.src + " 存在", false);
 }
 
+// 4b) v0.6.1 修复守卫（第二轮审查五项）
+check("SW 只清理本项目旧缓存", sw.includes('key.indexOf("gwd-") === 0') &&
+  sw.includes('CACHE_VERSION = "gwd-v0.6.1"'));
+check("同刷新周期同城共享请求", app.includes("cycleResults") &&
+  app.includes("existing.force") && app.includes("refreshCycle"));
+check("AQI 独立数据时间与过期标注", app.includes("aqSavedAt") &&
+  app.includes("aqStaleNote") && app.includes("可能已过期"));
+check("24 小时槽位对齐不补位", app.includes("function hourlySlots") &&
+  app.includes("缺失小时：槽位留空"));
+check("定位临时位置仅内存不落盘", app.includes("isEphemeral") &&
+  app.includes("ephemeralTempKeys") && app.includes("ephemeral: true"));
+check("页脚隐私说明写清定位缓存范围",
+  index.includes("只保存在本次会话内存") && index.includes("刷新即消失"));
+
 // 5) 安全自查：无密钥/邮箱/IP
 const secretRe = /(api[_-]?key|secret|password|token\s*[:=]\s*["'][^"']+|[\w.+-]+@[\w-]+\.[\w.]+|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b)/i;
 for (const f of ["index.html", "js/app.js", "sw.js", "manifest.webmanifest",

@@ -48,6 +48,10 @@ let pass = 0, fail = 0;
 const check = (n, c, x = "") => { c ? pass++ : fail++; console.log(c ? "PASS" : "FAIL", n, x); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+let mockMode = "normal"; // normal | race | aqfail | missingHour
+let nanjingDetailCount = 0;
+const NJ = { name: "南京", en: "", lat: 32.0436, lon: 118.7622, region: "china", admin: "江苏" };
+const CC = { name: "长春", en: "", lat: 43.8844, lon: 125.318, region: "china", admin: "吉林" };
 function mock(url) {
   const u = new URL(url);
   if (u.hostname.startsWith("air-quality")) return { current: { us_aqi: 68, pm2_5: 32 } };
@@ -62,6 +66,7 @@ function mock(url) {
   const base = tempAt(lats[0], lons[0]), pad = (n) => String(n).padStart(2, "0");
   const hT = [], hTemp = [], hRain = [];
   for (let d = 0; d < 10; d++) for (let h = 0; h < 24; h++) {
+    if (mockMode === "missingHour" && d === 0 && h === 18) continue; // 缺 18:00
     hT.push("2026-12-" + (22 + d) + "T" + pad(h) + ":00");
     hTemp.push(Math.round((base + Math.sin((h - 9) / 24 * Math.PI * 2) * 4) * 10) / 10);
     hRain.push(20 + ((h * 7) % 50));
@@ -89,9 +94,22 @@ async function newPage(ctx) {
   page.on("request", async (req) => {
     if (!req.url().includes("open-meteo.com")) { req.continue().catch(() => {}); return; }
     try {
+      const u = new URL(req.url());
+      if (mockMode === "aqfail" && u.hostname.startsWith("air-quality")) {
+        await req.respond({ status: 500, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" });
+        return;
+      }
+      const body = mock(req.url());
+      const hourly = (u.searchParams.get("hourly") || "").includes("temperature_2m");
+      if (mockMode === "race" && hourly &&
+          Math.abs(Number(u.searchParams.get("latitude")) - NJ.lat) < 0.01) {
+        nanjingDetailCount++;
+        if (nanjingDetailCount === 1) { body.current.temperature_2m = 10; await sleep(900); }
+        else body.current.temperature_2m = 25;
+      }
       await req.respond({ status: 200, contentType: "application/json",
         headers: { "Access-Control-Allow-Origin": "*" },
-        body: JSON.stringify(mock(req.url())) });
+        body: JSON.stringify(body) });
     } catch { req.abort().catch(() => {}); }
   });
   return page;
@@ -171,6 +189,129 @@ await page2.click("#locateBtn"); await sleep(1500);
 check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
   !document.getElementById("statusBanner").hidden &&
   document.getElementById("detail").textContent.includes("°")));
+
+// ---- v0.6.1 回归（第二轮审查五项） ----
+// 1) SW 只清理本项目旧缓存，不删其他应用缓存
+{
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.goto(BASE + "manifest.webmanifest", { waitUntil: "load" });
+  await pg.evaluate(async () => {
+    await caches.open("unrelated-test-cache");
+    await caches.open("gwd-v0.5.0");
+  });
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(2000);
+  const keys = await pg.evaluate(async () => caches.keys());
+  check("SW 保留其他应用缓存", keys.includes("unrelated-test-cache"), keys.join(","));
+  check("SW 清理本项目旧缓存", !keys.includes("gwd-v0.5.0") && keys.includes("gwd-v0.6.1"), keys.join(","));
+  await c.close();
+}
+// 2) 同城同时是选中+对比城市刷新：共享一次请求，详情与对比一致
+{
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.evaluateOnNewDocument((nj, cc) => {
+    localStorage.setItem("gwd:lastCity:v1", JSON.stringify(nj));
+    localStorage.setItem("gwd:compare:v1", JSON.stringify([nj, cc]));
+  }, NJ, CC);
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(1000);
+  mockMode = "race"; nanjingDetailCount = 0;
+  await pg.click("#refreshBtn");
+  await sleep(2500);
+  const detail = await pg.$eval("#detail", (e) => e.textContent);
+  const cmp = await pg.$eval("#comparePanel", (e) => e.textContent);
+  check("刷新同城只发一次预报请求", nanjingDetailCount === 1, String(nanjingDetailCount));
+  // 共享同一请求结果：详情与对比同为该请求的 10°，不再一处 25° 一处 10°
+  check("详情与对比温度一致", detail.includes("10°") && cmp.includes("10°") && !cmp.includes("25°"));
+  mockMode = "normal";
+  await c.close();
+}
+// 3) AQI 接口失败回退旧值时标注数据时间与过期
+{
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.evaluateOnNewDocument((nj) => {
+    const fc = { timezone: "Asia/Shanghai",
+      current: { time: "2026-12-21T16:30", temperature_2m: 5, relative_humidity_2m: 50, apparent_temperature: 3, is_day: 1, weather_code: 0, wind_speed_10m: 10, wind_direction_10m: 315 },
+      hourly: { time: ["2026-12-21T16:00"], temperature_2m: [5], precipitation_probability: [10] },
+      daily: { time: ["2026-12-21"], weather_code: [0], temperature_2m_max: [9], temperature_2m_min: [1], sunrise: ["2026-12-21T07:05"], sunset: ["2026-12-21T16:12"], uv_index_max: [2], precipitation_probability_max: [10] } };
+    const cache = {};
+    cache[nj.name + "|" + nj.lat.toFixed(3) + "," + nj.lon.toFixed(3)] = {
+      savedAt: Date.now() - 24 * 3600 * 1000, fc,
+      aq: { current: { us_aqi: 79, pm2_5: 40 } },
+      aqSavedAt: Date.now() - 24 * 3600 * 1000 };
+    localStorage.setItem("gwd:detailCache:v1", JSON.stringify(cache));
+    localStorage.setItem("gwd:lastCity:v1", JSON.stringify(nj));
+    localStorage.setItem("gwd:compare:v1", JSON.stringify([nj,
+      { name: "长春", en: "", lat: 43.8844, lon: 125.318, region: "china", admin: "吉林" }]));
+  }, NJ);
+  mockMode = "aqfail";
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(1500);
+  const detail = await pg.$eval("#detail", (e) => e.textContent);
+  const cmp = await pg.$eval("#comparePanel", (e) => e.textContent);
+  check("详情旧 AQI 标注过期与数据时间",
+    detail.includes("79") && detail.includes("可能已过期") && detail.includes("AQI 数据于"));
+  check("对比表旧 AQI 标注过期", cmp.includes("可能已过期"));
+  mockMode = "normal";
+  await c.close();
+}
+// 4) 缺失一小时数据时曲线槽位留空断线，不取第 25 点补位
+{
+  mockMode = "missingHour";
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.evaluateOnNewDocument(() => {
+    window.__pts = [];
+    const om = CanvasRenderingContext2D.prototype.moveTo;
+    const ol = CanvasRenderingContext2D.prototype.lineTo;
+    CanvasRenderingContext2D.prototype.moveTo = function (x, y) {
+      if (this.canvas.id === "hourlyChart") window.__pts.push(x); return om.call(this, x, y);
+    };
+    CanvasRenderingContext2D.prototype.lineTo = function (x, y) {
+      if (this.canvas.id === "hourlyChart") window.__pts.push(x); return ol.call(this, x, y);
+    };
+  });
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(1000);
+  const gap = await pg.evaluate(() => {
+    const w = document.getElementById("hourlyChart").clientWidth;
+    const slotX = (i) => 46 + (w - 58) * i / 23;
+    const has = (i) => window.__pts.some((x) => Math.abs(x - slotX(i)) < 1.5);
+    return { slot1: has(1), slot2: has(2), slot3: has(3) };
+  });
+  check("缺失小时槽位无数据点且两侧正常", gap.slot1 && !gap.slot2 && gap.slot3,
+    JSON.stringify(gap));
+  mockMode = "normal";
+  await c.close();
+}
+// 5) 定位临时位置近似坐标不写入任何本地缓存（含收藏/对比）
+{
+  const c = await browser.createBrowserContext();
+  await c.overridePermissions(BASE, ["geolocation"]);
+  const pg = await newPage(c);
+  await pg.setGeolocation({ latitude: 15.1234, longitude: 125.3456 });
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  await pg.click("#locateBtn");
+  await sleep(1500);
+  check("远距离定位打开当前位置", await pg.$eval("#detail",
+    (e) => e.textContent.includes("当前位置")));
+  await pg.click("#compareBtn"); await sleep(600);
+  await pg.click("#favBtn"); await sleep(600);
+  const leaked = await pg.evaluate(() => {
+    const hits = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i), v = localStorage.getItem(k) || "";
+      if (v.includes("15.12") || v.includes("125.35")) hits.push(k);
+    }
+    return hits;
+  });
+  check("近似坐标未写入 localStorage", leaked.length === 0, leaked.join(","));
+  await c.close();
+}
 
 await browser.close();
 server.close();
