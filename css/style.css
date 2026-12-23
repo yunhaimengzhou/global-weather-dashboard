@@ -112,6 +112,9 @@ body {
 .legend {
   position: absolute; right: 12px; bottom: 10px; display: flex; align-items: center; gap: 6px;
   font-size: 12px; color: var(--muted); pointer-events: none;
+  background: var(--panel);
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+  border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
 }
 .legend-bar {
   width: 90px; height: 8px; border-radius: 4px;
@@ -311,4 +314,32 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   body { transition: none; }
+}
+
+/* 气象图层与时间轴（v0.7） */
+.layer-head {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 10px; flex-wrap: wrap; font-size: 15px; font-weight: 700;
+}
+.layer-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.layer-btn {
+  padding: 6px 14px; border-radius: 999px; cursor: pointer; font-size: 14px;
+  border: 1px solid var(--border); background: transparent; color: var(--muted);
+  white-space: nowrap;
+}
+.layer-btn:hover { border-color: var(--accent); color: var(--text); }
+.layer-btn.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.layer-timeline {
+  display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap;
+}
+.layer-timeline[hidden] { display: none; }
+#layerSlider { flex: 1 1 120px; min-width: 0; accent-color: var(--accent); height: 28px; }
+.layer-hour { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.layer-note { color: var(--muted); font-size: 12px; margin-top: 8px; line-height: 1.6; }
+#legendTitle { font-weight: 700; color: var(--text); }
+#legendTitle:empty { display: none; }
+@media (max-width: 860px) {
+  .legend { top: 10px; bottom: auto; }
+  .layer-btn { padding: 6px 12px; }
+  .layer-hour { flex: 1 1 100%; }
 }
