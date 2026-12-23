@@ -9,7 +9,7 @@
 // 发版时改 CACHE_VERSION，activate 会清理旧版本缓存。
 "use strict";
 
-var CACHE_VERSION = "gwd-v0.6.1";
+var CACHE_VERSION = "gwd-v0.7.0";
 var SHELL = [
   "./",
   "index.html",
@@ -17,6 +17,9 @@ var SHELL = [
   "js/land.js",
   "js/china-cities.js",
   "js/cities.js",
+  "js/data.js",
+  "js/globe.js",
+  "js/ui.js",
   "js/app.js",
   "manifest.webmanifest",
   "assets/icon-192.png",
