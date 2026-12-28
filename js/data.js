@@ -479,7 +479,11 @@ function fetchJSON(url) {
   function done() { if (timer) clearTimeout(timer); }
   return fetch(url, controller ? { signal: controller.signal } : undefined)
     .then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (!r.ok) {
+        var httpErr = new Error("HTTP " + r.status);
+        httpErr.status = r.status; // 供图层 429 退避识别限流
+        throw httpErr;
+      }
       return r.json(); // 计时器覆盖到正文解析完成：响应头到了、正文卡住也要超时
     })
     .then(function (data) { done(); return data; })
@@ -655,23 +659,65 @@ function fetchCityWeather(city, forceNew, cycleId) {
 
 
 // ---------- 气象图层数据（v0.7：温度 / 降水概率 / 风速 + 24 小时时间轴） ----------
-// 配额口径：只在用户首次开启图层时拉取，预置 415 城按每批 100 城分片
-// 串行请求（共 5 个多坐标批量请求），一次拿齐未来 25 个整点（现在起
-// 24 小时）的三项逐小时数据；切换图层/拖动时间轴零请求。30 分钟内
-// 复用内存 + localStorage 缓存。移动端裁剪：只请求 3 个字段、精确
-// 25 小时窗口（start_hour/end_hour），不拉 10 天全量。
+// 配额口径（v0.7.1 限流优化）：只在用户首次开启图层时拉取；站点由
+// 415 城降采样到约 166 个代表站（中国 2.5° 网格每格一站、省会/大
+// 城市优先，全球 40 城全保留），每批 100 站串行共 2 个多坐标批量
+// 请求（旧版 5 批），只取温度、降水概率、风速 3 个字段与精确 25
+// 小时窗口；切换图层/拖动时间轴零请求。缓存 60 分钟（内存 +
+// localStorage），跨整点按槽位平移复用；刷新失败（含 429 退避重试
+// 后仍失败）时继续显示旧图层并标注可能已过期，无缓存才关闭图层。
+// 标记温度仍用全量城市批量温度，不受降采样影响；非站点城市的时间
+// 轴标记温度由站点 IDW 插值（layerValueAt）。
 // 时区口径：统一北京时间轴——请求 timezone=Asia/Shanghai，所有城市
 // 返回同一套北京时间整点序列，时间轴标签即北京时间；各城市当地小时
 // 由同一时刻换算（界面注明），不做逐城时区对齐，避免图层时刻错位。
-var LS_LAYER_CACHE = "gwd:layerCache:v1";
-var LAYER_FRESH_MS = 30 * 60 * 1000; // 图层数据 30 分钟内视为新鲜
+var LS_LAYER_CACHE = "gwd:layerCache:v2";
+var LAYER_FRESH_MS = 60 * 60 * 1000; // 图层数据 60 分钟内视为新鲜
+var LAYER_STALE_MAX_MS = 6 * 3600 * 1000; // 过期兜底最多保留 6 小时旧图层
 var LAYER_HOURS = 25; // 现在整点起 25 个槽位（0=现在 … 24=+24 小时）
+var LAYER_CHUNK = 100;
+var LAYER_RETRY_DELAYS = [1500, 4000]; // 429 退避：最多重试 2 次，间隔递增
+var LAYER_CHUNK_GAP_MS = 250; // 分片串行批间小间隔，避免瞬时轰炸
 var LAYER_DEFS = {
   temperature: { label: "温度", unit: "°C", field: "temperature_2m" },
   precipitation: { label: "降水概率", unit: "%", field: "precipitation_probability" },
   wind: { label: "风速", unit: "km/h", field: "wind_speed_10m" }
 };
-var layerData = null; // {baseHourMs, fetchedAt, stations:[{lat,lon,temperature,precipitation,wind}], byKey:{}}
+// 图层代表站降采样：省会/直辖市/大城市必选，中国其余城市按 2.5°
+// 经纬网格每格选离格心最近一座（中国密度优先且空间均匀），全球
+// 40 城全保留。415 -> 约 166 站，批量请求 5 批 -> 2 批。
+var LAYER_MAJOR = {};
+("北京 天津 上海 重庆 石家庄 太原 呼和浩特 沈阳 长春 哈尔滨 南京 杭州 合肥 福州 " +
+ "南昌 济南 郑州 武汉 长沙 广州 南宁 海口 成都 贵阳 昆明 拉萨 西安 兰州 西宁 " +
+ "银川 乌鲁木齐 台北 香港 澳门 深圳 苏州 青岛 大连 厦门 宁波 无锡 佛山 东莞")
+  .split(" ").forEach(function (n) { LAYER_MAJOR[n] = true; });
+function selectLayerStations() {
+  var CELL = 2.5, picked = {}, cells = {}, occupied = {};
+  CITIES.forEach(function (c) {
+    var k = Math.floor(c.lat / CELL) + "," + Math.floor(c.lon / CELL);
+    if (c.region === "world" || LAYER_MAJOR[c.name]) {
+      picked[c.lat + "," + c.lon] = c;
+      if (c.region !== "world") occupied[k] = true; // 省会所在格不再另选
+    } else {
+      (cells[k] = cells[k] || []).push(c);
+    }
+  });
+  Object.keys(cells).forEach(function (k) {
+    var arr = cells[k];
+    if (occupied[k]) return;
+    var clat = (Math.floor(arr[0].lat / CELL) + 0.5) * CELL;
+    var clon = (Math.floor(arr[0].lon / CELL) + 0.5) * CELL;
+    arr.sort(function (a, b) {
+      return ((a.lat - clat) * (a.lat - clat) + (a.lon - clon) * (a.lon - clon)) -
+             ((b.lat - clat) * (b.lat - clat) + (b.lon - clon) * (b.lon - clon));
+    });
+    picked[arr[0].lat + "," + arr[0].lon] = arr[0];
+  });
+  // 保持预置目录顺序，请求与缓存稳定可复现
+  return CITIES.filter(function (c) { return picked[c.lat + "," + c.lon]; });
+}
+var LAYER_STATIONS = selectLayerStations();
+var layerData = null; // {baseHourMs, fetchedAt, stale, stations:[...], byKey:{}}
 var layerInFlight = null;
 var layerSeq = 0;
 // 北京时间当前整点（以“墙钟 epoch”表示：UTC 组件即北京时分，便于格式化）
@@ -698,17 +744,43 @@ function layerHourLabel(offset) {
 }
 function indexLayerStations(data) {
   data.byKey = {};
+  data.markerMemo = {};
   data.stations.forEach(function (s) { data.byKey[s.lat + "," + s.lon] = s; });
   return data;
 }
-// 恢复本地图层缓存：仅当基准整点仍是当前整点且 30 分钟内才有效，
-// 跨整点直接弃用重拉（槽位对齐不造假，不拿旧整点冒充现在）
+// 把旧基准整点的数据平移到当前整点：已过去的槽位丢弃，尾部缺失
+// 保留 null 不造假；平移后 fetchedAt 不变，新鲜度按真实年龄算。
+function rebaseLayerData(data) {
+  var elapsed = Math.round((beijingHourBase() - data.baseHourMs) / 3600000);
+  if (elapsed <= 0) return data;
+  if (elapsed >= LAYER_HOURS) return null;
+  data.stations.forEach(function (s) {
+    ["temperature", "precipitation", "wind"].forEach(function (f) {
+      var arr = (s[f] || []).slice(elapsed);
+      while (arr.length < LAYER_HOURS) arr.push(null);
+      s[f] = arr;
+    });
+  });
+  data.baseHourMs = beijingHourBase();
+  data.markerMemo = {};
+  return data;
+}
+function layerAgeMs() {
+  return layerData ? Date.now() - layerData.fetchedAt : Infinity;
+}
+function layerDataFresh() {
+  return !!layerData && layerAgeMs() < LAYER_FRESH_MS;
+}
+function layerDataStale() {
+  return !!layerData && !layerDataFresh();
+}
+// 恢复本地图层缓存：60 分钟内直接用；过期但 6 小时内也保留作兜底
+// （刷新失败时继续显示并标注过期），更旧的弃用不冒充。
 (function loadLayerCache() {
   var raw = lsGet(LS_LAYER_CACHE, null);
   if (!raw || !isNum(raw.baseHourMs) || !isNum(raw.fetchedAt) ||
       !Array.isArray(raw.stations)) return;
-  if (raw.baseHourMs !== beijingHourBase() ||
-      Date.now() - raw.fetchedAt > LAYER_FRESH_MS) return;
+  if (Date.now() - raw.fetchedAt > LAYER_STALE_MAX_MS) return;
   var stations = [];
   for (var i = 0; i < raw.stations.length; i++) {
     var s = raw.stations[i];
@@ -716,10 +788,10 @@ function indexLayerStations(data) {
     stations.push({ lat: s[0], lon: s[1],
       temperature: s[2] || [], precipitation: s[3] || [], wind: s[4] || [] });
   }
-  if (stations.length) {
-    layerData = indexLayerStations({ baseHourMs: raw.baseHourMs,
-      fetchedAt: raw.fetchedAt, stations: stations });
-  }
+  if (!stations.length) return;
+  var data = rebaseLayerData({ baseHourMs: raw.baseHourMs,
+    fetchedAt: raw.fetchedAt, stations: stations });
+  if (data) layerData = indexLayerStations(data);
 })();
 function saveLayerCache() {
   if (!layerData) return;
@@ -732,14 +804,36 @@ function saveLayerCache() {
     })
   });
 }
-function layerDataFresh() {
-  return !!layerData && layerData.baseHourMs === beijingHourBase() &&
-    Date.now() - layerData.fetchedAt < LAYER_FRESH_MS;
-}
 function getLayerData() { return layerData; }
-// 拉取图层批量数据；失败抛错由调用方降级（只关图层，不影响原功能）
-function fetchLayerData(force) {
-  if (!force && layerDataFresh()) return Promise.resolve(layerData);
+function isRateLimitError(err) {
+  return !!err && (err.status === 429 || /HTTP 429|rate.?limit|too many/i.test(err.message || ""));
+}
+function sleepMs(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+// 单批请求：429/限流时指数退避重试有限次，其余错误直接抛。
+// onRetry(attempt, delayMs) 供界面显示中文等待状态。
+function fetchLayerChunk(url, onRetry) {
+  var attempt = 0;
+  function tryOnce() {
+    return fetchJSON(url).catch(function (err) {
+      if (!isRateLimitError(err) || attempt >= LAYER_RETRY_DELAYS.length) throw err;
+      var delay = LAYER_RETRY_DELAYS[attempt];
+      attempt++;
+      if (onRetry) onRetry(attempt, delay);
+      return sleepMs(delay).then(tryOnce);
+    });
+  }
+  return tryOnce();
+}
+// 拉取图层批量数据。成功返回新数据；失败时若有旧图层（过期兜底）
+// 返回旧数据并标 stale=true，由界面标注可能已过期；无缓存才抛错
+// 由调用方关闭图层。force=true 时忽略新鲜度强制刷新（手动刷新）。
+function fetchLayerData(force, onRetry) {
+  if (!force && layerDataFresh()) {
+    rebaseLayerData(layerData);
+    return Promise.resolve(layerData);
+  }
   if (layerInFlight) return layerInFlight;
   var seq = ++layerSeq;
   var baseHourMs = beijingHourBase();
@@ -750,21 +844,27 @@ function fetchLayerData(force) {
       pad(d.getUTCDate()) + "T" + pad(d.getUTCHours()) + ":00";
   }
   var chunks = [];
-  for (var i = 0; i < CITIES.length; i += 100) chunks.push(CITIES.slice(i, i + 100));
+  for (var i = 0; i < LAYER_STATIONS.length; i += LAYER_CHUNK) {
+    chunks.push(LAYER_STATIONS.slice(i, i + LAYER_CHUNK));
+  }
   var stations = [];
   var chain = Promise.resolve();
-  chunks.forEach(function (chunk) {
+  chunks.forEach(function (chunk, chunkIdx) {
     chain = chain.then(function () {
       if (seq !== layerSeq) throw new Error("已取消");
-      var lats = chunk.map(function (c) { return c.lat; }).join(",");
-      var lons = chunk.map(function (c) { return c.lon; }).join(",");
+      // 批间小间隔串行，避免瞬时并发轰炸触发限流
+      return chunkIdx ? sleepMs(LAYER_CHUNK_GAP_MS) : null;
+    }).then(function () {
+      if (seq !== layerSeq) throw new Error("已取消");
+      var lats = chunk.map(function (c) { return c.lat.toFixed(3); }).join(",");
+      var lons = chunk.map(function (c) { return c.lon.toFixed(3); }).join(",");
       var url = "https://api.open-meteo.com/v1/forecast?latitude=" + lats +
         "&longitude=" + lons +
         "&hourly=temperature_2m,precipitation_probability,wind_speed_10m" +
         "&timezone=Asia%2FShanghai" +
         "&start_hour=" + isoHour(baseHourMs) +
         "&end_hour=" + isoHour(baseHourMs + (LAYER_HOURS - 1) * 3600 * 1000);
-      return fetchJSON(url).then(function (data) {
+      return fetchLayerChunk(url, onRetry).then(function (data) {
         var arr = Array.isArray(data) ? data : [data];
         if (arr.length !== chunk.length) throw new Error("图层数据不完整");
         arr.forEach(function (item, j) {
@@ -790,21 +890,48 @@ function fetchLayerData(force) {
   layerInFlight = chain.then(function () {
     if (seq !== layerSeq) throw new Error("已取消");
     layerData = indexLayerStations({ baseHourMs: baseHourMs,
-      fetchedAt: Date.now(), stations: stations });
+      fetchedAt: Date.now(), stale: false, stations: stations });
     saveLayerCache();
     state.needsDraw = true;
     return layerData;
   }).then(function (d) { layerInFlight = null; return d; },
-          function (err) { layerInFlight = null; throw err; });
+          function (err) {
+            layerInFlight = null;
+            // 过期兜底：刷新失败继续显示旧图层并标注，不直接关图层
+            if (layerData && layerAgeMs() <= LAYER_STALE_MAX_MS) {
+              rebaseLayerData(layerData);
+              layerData.stale = true;
+              state.needsDraw = true;
+              return layerData;
+            }
+            throw err;
+          });
   return layerInFlight;
 }
-// 某城市在当前时间轴时刻的图层值；非预置城市/缺失小时返回 null
+// 某城市在当前时间轴时刻的图层值：站点城市取实测槽位，非站点城市
+// 由代表站 IDW 插值（结果按城市+图层+时刻记忆，帧内不重复算）；
+// 缺失/无覆盖返回 null，调用方保留当前温度。
 function layerValueAt(city, layer, offset) {
   if (!layerData || !city) return null;
   var s = layerData.byKey[city.lat + "," + city.lon];
-  if (!s || !Array.isArray(s[layer])) return null;
-  var v = s[layer][offset];
-  return isNum(v) ? v : null;
+  if (s && Array.isArray(s[layer]) && isNum(s[layer][offset])) {
+    return s[layer][offset];
+  }
+  var memoKey = city.lat + "," + city.lon + "|" + layer + "|" + offset;
+  if (memoKey in layerData.markerMemo) return layerData.markerMemo[memoKey];
+  var sumW = 0, sumWV = 0, cosLat = Math.cos(city.lat * Math.PI / 180);
+  layerData.stations.forEach(function (st) {
+    var v = Array.isArray(st[layer]) ? st[layer][offset] : null;
+    if (!isNum(v)) return;
+    var dLat = city.lat - st.lat, dLon = (city.lon - st.lon) * cosLat;
+    var d = Math.sqrt(dLat * dLat + dLon * dLon);
+    if (d > 35) return;
+    var w = 1 / Math.pow(d + 0.35, 2);
+    sumW += w; sumWV += w * v;
+  });
+  var out = sumW ? Math.round(sumWV / sumW * 10) / 10 : null;
+  layerData.markerMemo[memoKey] = out;
+  return out;
 }
 
 export {
@@ -820,5 +947,6 @@ export {
   tempColor, tempColorRGB,
   fetchJSON, visibleCities, loadMarkerTemps, fetchCityWeather,
   LAYER_DEFS, LAYER_HOURS, LAYER_FRESH_MS, beijingHourBase, fmtBeijingHour,
-  layerHourLabel, fmtBeijingTime, layerDataFresh, getLayerData, fetchLayerData, layerValueAt
+  layerHourLabel, fmtBeijingTime, layerDataFresh, layerDataStale, getLayerData,
+  fetchLayerData, layerValueAt, LAYER_STATIONS
 };

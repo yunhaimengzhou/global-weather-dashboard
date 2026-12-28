@@ -115,6 +115,13 @@ async function newPage(ctx) {
     if (!req.url().includes("open-meteo.com")) { req.continue().catch(() => {}); return; }
     try {
       const u = new URL(req.url());
+      if (mockMode === "layer429" &&
+          (u.searchParams.get("hourly") || "").includes("wind_speed_10m") &&
+          layerRequests === 0) {
+        layerRequests++;
+        await req.respond({ status: 429, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" });
+        return;
+      }
       if (mockMode === "layerfail" &&
           (u.searchParams.get("hourly") || "").includes("wind_speed_10m")) {
         layerRequests++;
@@ -230,7 +237,7 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
   await sleep(2000);
   const keys = await pg.evaluate(async () => caches.keys());
   check("SW 保留其他应用缓存", keys.includes("unrelated-test-cache"), keys.join(","));
-  check("SW 清理本项目旧缓存", !keys.includes("gwd-v0.5.0") && keys.includes("gwd-v0.7.0"), keys.join(","));
+  check("SW 清理本项目旧缓存", !keys.includes("gwd-v0.5.0") && keys.includes("gwd-v0.7.1"), keys.join(","));
   await c.close();
 }
 // 2) 同城同时是选中+对比城市刷新：共享一次请求，详情与对比一致
@@ -371,9 +378,9 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
   const pxOff = await centerPixel();
   await pg.click('[data-layer="temperature"]');
   await sleep(1500);
-  check("开启温度图层批量请求 5 批", layerRequests === 5, String(layerRequests));
-  check("图层分片 100/100/100/100/15",
-    layerChunkSizes.join(",") === "100,100,100,100,15", layerChunkSizes.join(","));
+  check("开启温度图层批量请求 2 批", layerRequests === 2, String(layerRequests));
+  check("图层分片 100/66（约166代表站）",
+    layerChunkSizes.join(",") === "100,66", layerChunkSizes.join(","));
   check("时间轴显示且标注北京时间现在", await pg.evaluate(() =>
     !document.getElementById("layerTimeline").hidden &&
     document.getElementById("layerHourLabel").textContent.includes("北京时间") &&
@@ -398,7 +405,7 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
     (e) => e.textContent.includes("+24 小时")));
   check("时间轴不改详情数据", await pg.$eval("#detail .big-temp",
     (e) => e.textContent) === detailBefore);
-  check("拖动时间轴零新请求", layerRequests === 5, String(layerRequests));
+  check("拖动时间轴零新请求", layerRequests === 2, String(layerRequests));
   // 现在复位 + 播放/暂停
   await pg.click("#layerNowBtn"); await sleep(300);
   check("现在一键复位", await pg.evaluate(() =>
@@ -412,7 +419,7 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
     (e) => e.textContent.includes("播放")));
   // 切换降水/风速图层：零新请求，图例单位切换
   await pg.click('[data-layer="precipitation"]'); await sleep(500);
-  check("降水图层图例与零新请求", layerRequests === 5 &&
+  check("降水图层图例与零新请求", layerRequests === 2 &&
     await pg.evaluate(() =>
       document.getElementById("legendTitle").textContent === "降水概率" &&
       document.getElementById("legendRight").textContent === "100%"));
@@ -435,11 +442,11 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
   check("关闭图层恢复默认图例", await pg.evaluate(() =>
     document.getElementById("layerTimeline").hidden &&
     document.getElementById("legendLeft").textContent === "冷"));
-  // 30 分钟缓存：重载后开启图层零新请求（localStorage 缓存命中）
+  // 60 分钟缓存：重载后开启图层零新请求（localStorage 缓存命中）
   await pg.reload({ waitUntil: "networkidle2", timeout: 30000 });
   await sleep(800);
   await pg.click('[data-layer="temperature"]'); await sleep(800);
-  check("重载后图层走 30 分钟缓存零请求", layerRequests === 5,
+  check("重载后图层走 60 分钟缓存零请求", layerRequests === 2,
     String(layerRequests));
   check("缓存命中后时间轴可用", await pg.evaluate(() =>
     !document.getElementById("layerTimeline").hidden &&
@@ -481,6 +488,53 @@ check("定位拒绝有友好提示且详情可用", await page2.evaluate(() =>
     document.getElementById("layerNote").textContent.includes("加载失败")));
   check("图层失败不影响详情", await pg.$eval("#detail",
     (e) => e.textContent.includes("°")));
+  mockMode = "normal";
+  await c.close();
+}
+
+
+// 429 限流退避：首批 429 后自动重试成功，图层正常开启
+{
+  mockMode = "layer429"; layerRequests = 0; layerChunkSizes.length = 0;
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  await pg.click('[data-layer="temperature"]');
+  await sleep(4500); // 1.5s 退避 + 两批串行
+  check("429 退避重试后图层开启", await pg.evaluate(() =>
+    !document.getElementById("layerTimeline").hidden &&
+    document.querySelector('[data-layer="temperature"]').classList.contains("active")),
+    "requests=" + layerRequests);
+  check("429 只多发一次请求", layerRequests === 3, String(layerRequests));
+  mockMode = "normal";
+  await c.close();
+}
+// 过期缓存兜底：有 2 小时前图层缓存且刷新失败，继续显示旧图层并标注过期
+{
+  const c = await browser.createBrowserContext();
+  const pg = await newPage(c);
+  await pg.goto(BASE, { waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  await pg.evaluate(() => {
+    const wall = new Date(Date.now() + 8 * 3600e3 - 2 * 3600e3);
+    const base = Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(),
+      wall.getUTCDate(), wall.getUTCHours());
+    const arr = (v) => Array.from({ length: 25 }, (_, h) => v + h * 0.5);
+    localStorage.setItem("gwd:layerCache:v2", JSON.stringify({
+      baseHourMs: base, fetchedAt: Date.now() - 2 * 3600e3,
+      stations: [[43.8844, 125.318, arr(-6), arr(10), arr(8)],
+                 [32.0436, 118.7622, arr(5), arr(20), arr(9)]] }));
+  });
+  mockMode = "layerfail"; layerRequests = 0;
+  await pg.reload({ waitUntil: "networkidle2", timeout: 30000 });
+  await sleep(800);
+  await pg.click('[data-layer="temperature"]');
+  await sleep(2000);
+  check("过期缓存兜底不关图层并标注可能已过期", await pg.evaluate(() =>
+    !document.getElementById("layerTimeline").hidden &&
+    document.querySelector('[data-layer="temperature"]').classList.contains("active") &&
+    document.getElementById("layerNote").textContent.includes("可能已过期")));
   mockMode = "normal";
   await c.close();
 }

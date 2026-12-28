@@ -9,7 +9,7 @@
 // 发版时改 CACHE_VERSION，activate 会清理旧版本缓存。
 "use strict";
 
-var CACHE_VERSION = "gwd-v0.7.0";
+var CACHE_VERSION = "gwd-v0.7.1";
 var SHELL = [
   "./",
   "index.html",

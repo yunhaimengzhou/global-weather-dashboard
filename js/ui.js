@@ -9,7 +9,7 @@ import { CITIES, state, hooks, palette, tempColor, cityKey, canonicalCity,
   COMPARE_MAX, TEMP_FRESH_MS, detailCache, getCachedDetail, aqMetaFor, aqStaleNote,
   fmtCacheTime, hourlySlots, fetchJSON, visibleCities, fetchCityWeather,
   loadMarkerTemps, saveTempsCache,
-  layerHourLabel, fmtBeijingTime, fetchLayerData, layerDataFresh,
+  layerHourLabel, fmtBeijingTime, fetchLayerData, layerDataFresh, layerDataStale, LAYER_STATIONS,
   getLayerData } from "./data.js";
 import { rotateTo } from "./globe.js";
 
@@ -797,7 +797,8 @@ if (locateBtn) {
 // 图层按钮：关闭 / 温度 / 降水 / 风速；时间轴：未来 24 小时滑杆 +
 // 播放/暂停 + 「现在」复位。时间轴统一北京时间（界面注明），只影响
 // 地球仪图层与标记温度展示，不改详情/列表数据。数据走 data.js 的
-// fetchLayerData（415 城分片批量、30 分钟缓存）；加载失败只关图层
+// fetchLayerData（约 166 代表站分片批量、60 分钟缓存、429 退避、
+// 过期兜底）；无缓存且加载失败才关图层
 // 并中文提示，原有功能不受影响。
 var LAYER_LEGENDS = {
   off: { title: "", left: "冷", right: "热",
@@ -857,9 +858,16 @@ function setLayerNote(text) {
 function layerReadyNote() {
   var data = getLayerData();
   var when = data ? fmtBeijingTime(data.fetchedAt) : "";
-  return "基于 " + CITIES.length + " 个城市站点插值（非卫星云图），" +
+  var n = data && data.stations ? data.stations.length : LAYER_STATIONS.length;
+  var stale = data && (data.stale || layerDataStale());
+  return "基于 " + n + " 个代表站点插值（非卫星云图），" +
     "大洋等数据稀疏区自动变淡；时间轴为北京时间" +
-    (when ? "，图层数据北京时间 " + when + " 更新" : "") + "。";
+    (when ? "，图层数据北京时间 " + when + " 更新" : "") +
+    (stale ? "，刷新失败，显示旧图层，可能已过期" : "") + "。";
+}
+function layerRetryNote(attempt) {
+  setLayerNote("接口限流，正在等待后自动重试（第 " + attempt + " 次）…" +
+    (getLayerData() ? "当前先显示已有图层。" : ""));
 }
 function closeLayer(message) {
   stopLayerPlayback();
@@ -876,8 +884,10 @@ function setLayer(layer) {
   state.needsDraw = true;
   updateLayerUI();
   if (layerDataFresh()) { setLayerNote(layerReadyNote()); return Promise.resolve(); }
-  setLayerNote("正在加载图层数据（" + CITIES.length + " 城批量请求）…");
-  return fetchLayerData(false).then(function () {
+  setLayerNote(getLayerData() ?
+    "正在刷新图层数据，先显示已有图层…" :
+    "正在加载图层数据（" + LAYER_STATIONS.length + " 个代表站批量请求）…");
+  return fetchLayerData(false, layerRetryNote).then(function () {
     if (state.layer !== layer) return; // 用户已切换/关闭，旧结果不回填界面
     setLayerNote(layerReadyNote());
     state.needsDraw = true;
@@ -894,7 +904,7 @@ function refreshLayerIfNeeded(force) {
   if (state.layer === "off") return Promise.resolve();
   if (!force && layerDataFresh()) return Promise.resolve();
   var layer = state.layer;
-  return fetchLayerData(!!force).then(function () {
+  return fetchLayerData(!!force, layerRetryNote).then(function () {
     if (state.layer === layer) { setLayerNote(layerReadyNote()); updateLayerUI(); }
   }).catch(function () {
     if (state.layer === layer) {

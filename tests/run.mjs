@@ -106,7 +106,7 @@ for (const icon of manifest.icons) {
 
 // 4b) v0.6.1 修复守卫（第二轮审查五项）
 check("SW 只清理本项目旧缓存", sw.includes('key.indexOf("gwd-") === 0') &&
-  sw.includes('CACHE_VERSION = "gwd-v0.7.0"'));
+  sw.includes('CACHE_VERSION = "gwd-v0.7.1"'));
 check("同刷新周期同城共享请求", app.includes("cycleResults") &&
   app.includes("existing.force") && app.includes("refreshCycle"));
 check("AQI 独立数据时间与过期标注", app.includes("aqSavedAt") &&
@@ -138,12 +138,18 @@ check("图层批量请求分片与字段裁剪", dataJs.includes("function fetch
   dataJs.includes("i += 100") &&
   dataJs.includes("hourly=temperature_2m,precipitation_probability,wind_speed_10m") &&
   dataJs.includes("start_hour=") && dataJs.includes("end_hour="));
-check("图层分片数 415 城共 5 批", Math.ceil(all.length / 100) === 5,
-  String(Math.ceil(all.length / 100)));
+check("图层降采样代表站约166站共2批", dataJs.includes("function selectLayerStations") &&
+  dataJs.includes("var CELL = 2.5") && dataJs.includes("LAYER_STATIONS = selectLayerStations()") &&
+  dataJs.includes("i += LAYER_CHUNK"));
 check("图层统一北京时间轴", dataJs.includes("timezone=Asia%2FShanghai") &&
   dataJs.includes("beijingHourBase") && index.includes("北京时间"));
-check("图层 30 分钟缓存", dataJs.includes("LAYER_FRESH_MS = 30 * 60 * 1000") &&
-  dataJs.includes("gwd:layerCache:v1") && dataJs.includes("layerDataFresh"));
+check("图层 60 分钟缓存与过期兜底", dataJs.includes("LAYER_FRESH_MS = 60 * 60 * 1000") &&
+  dataJs.includes("gwd:layerCache:v2") && dataJs.includes("layerDataFresh") &&
+  dataJs.includes("LAYER_STALE_MAX_MS") && uiJs.includes("可能已过期"));
+check("图层 429 退避重试", dataJs.includes("LAYER_RETRY_DELAYS = [1500, 4000]") &&
+  dataJs.includes("isRateLimitError") && dataJs.includes("httpErr.status = r.status") &&
+  uiJs.includes("接口限流，正在等待后自动重试"));
+check("SW 缓存版本 v0.7.1", sw.includes("gwd-v0.7.1"));
 check("图层失败只关图层降级", uiJs.includes("已关闭图层") &&
   uiJs.includes("其他功能不受影响"));
 check("IDW 插值与稀疏降透明", globeJs.includes("function renderLayerGrid") &&
